@@ -135,7 +135,7 @@ jobs:
   test:
     needs: prepare
     name: Build and test with coverage
-    uses: Netcracker/qubership-core-infra/.github/workflows/generic-go-build.yaml@91f0316488bc6ab88d060261caa1ebddd6706094 # v2.7.0
+    uses: Netcracker/qubership-core-infra/.github/workflows/generic-go-build.yaml@89d43e2e275f270836ffdcc8af3305d59868916c # v2.7.1
     with:
       go-module-dir: '.'
       sonar-project-key: ${{ needs.prepare.outputs.sonar-project-key }}
