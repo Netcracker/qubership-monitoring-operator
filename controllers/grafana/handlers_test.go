@@ -58,3 +58,99 @@ func grafanaComparisonPlatformMonitoring(annotations map[string]string) *monv1.P
 		},
 	}
 }
+
+const appliedNotificationPolicyAnnotation = "operator.grafana.com/applied-notificationpolicy"
+
+func TestApplyGrafanaDesiredStateReconcilesManagedCRAnnotations(t *testing.T) {
+	created, err := grafanaWithDefaultSources(grafanaComparisonPlatformMonitoring(map[string]string{"example.com/a": "1"}))
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{
+		"example.com/a":                     "1",
+		grafanaManagedAnnotationsAnnotation: "example.com/a",
+	}, created.Annotations)
+	assert.NotContains(t, created.Spec.Deployment.Spec.Template.Annotations, grafanaManagedAnnotationsAnnotation)
+
+	live := created.DeepCopy()
+	live.Annotations[appliedNotificationPolicyAnnotation] = "policy"
+	live.Annotations[adminPasswordSyncedAnnotation] = "checksum"
+
+	// Add a key and change another.
+	desired, err := grafanaWithDefaultSources(grafanaComparisonPlatformMonitoring(map[string]string{"example.com/a": "2", "example.com/b": "x"}))
+	require.NoError(t, err)
+	assert.True(t, applyGrafanaDesiredState(live, desired))
+	assert.Equal(t, map[string]string{
+		"example.com/a":                     "2",
+		"example.com/b":                     "x",
+		appliedNotificationPolicyAnnotation: "policy",
+		adminPasswordSyncedAnnotation:       "checksum",
+		grafanaManagedAnnotationsAnnotation: "example.com/a,example.com/b",
+	}, live.Annotations)
+	assert.Equal(t, "2", live.Spec.Deployment.Spec.Template.Annotations["example.com/a"])
+	assert.Equal(t, "x", live.Spec.Deployment.Spec.Template.Annotations["example.com/b"])
+	assert.False(t, applyGrafanaDesiredState(live, desired))
+
+	// Drift: a managed value is changed and another is deleted.
+	live.Annotations["example.com/a"] = "edited"
+	delete(live.Annotations, "example.com/b")
+	assert.True(t, applyGrafanaDesiredState(live, desired))
+	assert.Equal(t, "2", live.Annotations["example.com/a"])
+	assert.Equal(t, "x", live.Annotations["example.com/b"])
+
+	// Remove one key, then all keys.
+	desired, err = grafanaWithDefaultSources(grafanaComparisonPlatformMonitoring(map[string]string{"example.com/b": "x"}))
+	require.NoError(t, err)
+	assert.True(t, applyGrafanaDesiredState(live, desired))
+	assert.Equal(t, map[string]string{
+		"example.com/b":                     "x",
+		appliedNotificationPolicyAnnotation: "policy",
+		adminPasswordSyncedAnnotation:       "checksum",
+		grafanaManagedAnnotationsAnnotation: "example.com/b",
+	}, live.Annotations)
+
+	desired, err = grafanaWithDefaultSources(grafanaComparisonPlatformMonitoring(nil))
+	require.NoError(t, err)
+	assert.True(t, applyGrafanaDesiredState(live, desired))
+	assert.Equal(t, map[string]string{
+		appliedNotificationPolicyAnnotation: "policy",
+		adminPasswordSyncedAnnotation:       "checksum",
+	}, live.Annotations)
+	assert.False(t, applyGrafanaDesiredState(live, desired))
+}
+
+func TestApplyGrafanaDesiredStateBootstrapsWithoutOwnershipRecord(t *testing.T) {
+	desired, err := grafanaWithDefaultSources(grafanaComparisonPlatformMonitoring(map[string]string{"example.com/a": "1"}))
+	require.NoError(t, err)
+	live := desired.DeepCopy()
+	live.Annotations = map[string]string{
+		"example.com/a":                     "old",
+		"example.com/unknown":               "keep",
+		appliedNotificationPolicyAnnotation: "policy",
+		adminPasswordSyncedAnnotation:       "checksum",
+	}
+
+	assert.True(t, applyGrafanaDesiredState(live, desired))
+	assert.Equal(t, map[string]string{
+		"example.com/a":                     "1",
+		"example.com/unknown":               "keep",
+		appliedNotificationPolicyAnnotation: "policy",
+		adminPasswordSyncedAnnotation:       "checksum",
+		grafanaManagedAnnotationsAnnotation: "example.com/a",
+	}, live.Annotations)
+}
+
+func TestApplyGrafanaDesiredStateTreatsNilAndEmptyCRAnnotationsAsEqual(t *testing.T) {
+	desired, err := grafanaWithDefaultSources(grafanaComparisonPlatformMonitoring(map[string]string{}))
+	require.NoError(t, err)
+	assert.Nil(t, desired.Annotations)
+	live := desired.DeepCopy()
+	live.Annotations = map[string]string{}
+
+	assert.False(t, applyGrafanaDesiredState(live, desired))
+}
+
+func TestGrafanaIgnoresConfiguredOwnershipRecord(t *testing.T) {
+	m, err := grafanaWithDefaultSources(grafanaComparisonPlatformMonitoring(map[string]string{grafanaManagedAnnotationsAnnotation: "example.com/x"}))
+	require.NoError(t, err)
+	assert.Nil(t, m.Annotations)
+	assert.NotContains(t, m.Spec.Deployment.Spec.Template.Annotations, grafanaManagedAnnotationsAnnotation)
+}

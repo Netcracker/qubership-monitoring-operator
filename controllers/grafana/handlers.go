@@ -3,6 +3,7 @@ package grafana
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -23,7 +24,42 @@ import (
 const (
 	grafanaExtraVarsConfigMapResourceVersionAnnotation = "monitoring.netcracker.com/grafana-extra-vars-configmap-resource-version"
 	grafanaExtraVarsSecretResourceVersionAnnotation    = "monitoring.netcracker.com/grafana-extra-vars-secret-resource-version"
+	// grafanaManagedAnnotationsAnnotation lists, sorted and comma-separated, the Grafana CR annotation
+	// keys that come from spec.grafana.annotations.
+	grafanaManagedAnnotationsAnnotation = "monitoring.netcracker.com/grafana-managed-annotations"
 )
+
+// mergeGrafanaAnnotations returns live with the configured annotations applied. It deletes only the
+// keys that the ownership record in live lists and that are no longer configured, so annotations
+// written by Grafana Operator or other clients survive. Without a record, it deletes nothing.
+func mergeGrafanaAnnotations(live, configured map[string]string) map[string]string {
+	merged := maps.Clone(live)
+	if merged == nil {
+		merged = make(map[string]string, len(configured)+1)
+	}
+	for _, key := range strings.Split(live[grafanaManagedAnnotationsAnnotation], ",") {
+		if _, ok := configured[key]; !ok {
+			delete(merged, key)
+		}
+	}
+	delete(merged, grafanaManagedAnnotationsAnnotation)
+	keys := make([]string, 0, len(configured))
+	for key, value := range configured {
+		if key == grafanaManagedAnnotationsAnnotation {
+			continue
+		}
+		merged[key] = value
+		keys = append(keys, key)
+	}
+	if len(keys) > 0 {
+		slices.Sort(keys)
+		merged[grafanaManagedAnnotationsAnnotation] = strings.Join(keys, ",")
+	}
+	if len(merged) == 0 {
+		return nil
+	}
+	return merged
+}
 
 func grafanaPodTemplateAnnotations(manifest *grafv1.Grafana) map[string]string {
 	if manifest == nil || manifest.Spec.Deployment == nil || manifest.Spec.Deployment.Spec.Template == nil {
@@ -133,7 +169,7 @@ func (r *GrafanaReconciler) handleGrafana(cr *monv1.PlatformMonitoring) error {
 	// Note: Config.AuthGenericOauth access removed as Config is now runtime.RawExtension in grafana-operator v5
 	// OAuth configuration is handled in manifest.go during Grafana creation
 	// Explicit GVK ensures correct API group (grafana.integreatly.org/v1beta1) for v5
-	e := &grafv1.Grafana{ObjectMeta: m.ObjectMeta}
+	e := &grafv1.Grafana{ObjectMeta: metav1.ObjectMeta{Name: m.Name, Namespace: m.Namespace}}
 	e.SetGroupVersionKind(schema.GroupVersionKind{Group: "grafana.integreatly.org", Version: "v1beta1", Kind: "Grafana"})
 	err = r.GetResource(e)
 	grafanaExists := err == nil
@@ -179,6 +215,7 @@ func applyGrafanaDesiredState(existing, desired *grafv1.Grafana) bool {
 	return utils.AnyChanged(
 		utils.SetIfChanged(&existing.Spec, desired.Spec),
 		utils.SetLabelsIfChanged(existing, desired.GetLabels()),
+		utils.SetAnnotationsIfChanged(existing, mergeGrafanaAnnotations(existing.GetAnnotations(), desired.GetAnnotations())),
 	)
 }
 
