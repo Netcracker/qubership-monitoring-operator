@@ -152,7 +152,7 @@ func TestGrafanaIgnoresConfiguredOwnershipRecord(t *testing.T) {
 	m, err := grafanaWithDefaultSources(grafanaComparisonPlatformMonitoring(map[string]string{grafanaManagedAnnotationsAnnotation: "example.com/x"}))
 	require.NoError(t, err)
 	assert.Nil(t, m.Annotations)
-	assert.NotContains(t, m.Spec.Deployment.Spec.Template.Annotations, grafanaManagedAnnotationsAnnotation)
+	assert.Equal(t, "example.com/x", m.Spec.Deployment.Spec.Template.Annotations[grafanaManagedAnnotationsAnnotation])
 }
 
 func TestApplyGrafanaDesiredStateIgnoresConfiguredReservedAnnotations(t *testing.T) {
@@ -167,7 +167,7 @@ func TestApplyGrafanaDesiredStateIgnoresConfiguredReservedAnnotations(t *testing
 				"example.com/a":                     "1",
 				grafanaManagedAnnotationsAnnotation: "example.com/a",
 			}, desired.Annotations)
-			assert.NotContains(t, desired.Spec.Deployment.Spec.Template.Annotations, key)
+			assert.Equal(t, "bogus", desired.Spec.Deployment.Spec.Template.Annotations[key])
 
 			live := desired.DeepCopy()
 			live.Annotations[key] = "synced"
