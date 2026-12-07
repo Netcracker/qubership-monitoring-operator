@@ -154,3 +154,36 @@ func TestGrafanaIgnoresConfiguredOwnershipRecord(t *testing.T) {
 	assert.Nil(t, m.Annotations)
 	assert.NotContains(t, m.Spec.Deployment.Spec.Template.Annotations, grafanaManagedAnnotationsAnnotation)
 }
+
+func TestApplyGrafanaDesiredStateIgnoresConfiguredReservedAnnotations(t *testing.T) {
+	for _, key := range []string{adminPasswordSyncedAnnotation, appliedNotificationPolicyAnnotation} {
+		t.Run(key, func(t *testing.T) {
+			desired, err := grafanaWithDefaultSources(grafanaComparisonPlatformMonitoring(map[string]string{
+				"example.com/a": "1",
+				key:             "bogus",
+			}))
+			require.NoError(t, err)
+			assert.Equal(t, map[string]string{
+				"example.com/a":                     "1",
+				grafanaManagedAnnotationsAnnotation: "example.com/a",
+			}, desired.Annotations)
+			assert.NotContains(t, desired.Spec.Deployment.Spec.Template.Annotations, key)
+
+			live := desired.DeepCopy()
+			live.Annotations[key] = "synced"
+			assert.False(t, applyGrafanaDesiredState(live, desired))
+			assert.Equal(t, "synced", live.Annotations[key])
+
+			// A record written before the key was reserved must not delete it.
+			live.Annotations[grafanaManagedAnnotationsAnnotation] = "example.com/a," + key
+			desired, err = grafanaWithDefaultSources(grafanaComparisonPlatformMonitoring(map[string]string{"example.com/a": "1"}))
+			require.NoError(t, err)
+			assert.True(t, applyGrafanaDesiredState(live, desired))
+			assert.Equal(t, map[string]string{
+				"example.com/a":                     "1",
+				key:                                 "synced",
+				grafanaManagedAnnotationsAnnotation: "example.com/a",
+			}, live.Annotations)
+		})
+	}
+}

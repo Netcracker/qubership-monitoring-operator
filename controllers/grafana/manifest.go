@@ -693,7 +693,7 @@ func grafana(cr *monv1.PlatformMonitoring, sources grafanaCredentialSources, isO
 				deployment.Spec.Template.Annotations = make(map[string]string, len(cr.Spec.Grafana.Annotations))
 			}
 			for k, v := range cr.Spec.Grafana.Annotations {
-				if k != grafanaManagedAnnotationsAnnotation {
+				if !reservedGrafanaAnnotation(k) {
 					deployment.Spec.Template.Annotations[k] = v
 				}
 			}

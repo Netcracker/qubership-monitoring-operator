@@ -29,6 +29,13 @@ const (
 	grafanaManagedAnnotationsAnnotation = "monitoring.netcracker.com/grafana-managed-annotations"
 )
 
+// reservedGrafanaAnnotation reports whether this operator or Grafana Operator writes key on the
+// Grafana CR, so spec.grafana.annotations must not set it.
+func reservedGrafanaAnnotation(key string) bool {
+	return key == grafanaManagedAnnotationsAnnotation || key == adminPasswordSyncedAnnotation ||
+		strings.HasPrefix(key, "operator.grafana.com/")
+}
+
 // mergeGrafanaAnnotations returns live with the configured annotations applied. It deletes only the
 // keys that the ownership record in live lists and that are no longer configured, so annotations
 // written by Grafana Operator or other clients survive. Without a record, it deletes nothing.
@@ -38,14 +45,14 @@ func mergeGrafanaAnnotations(live, configured map[string]string) map[string]stri
 		merged = make(map[string]string, len(configured)+1)
 	}
 	for _, key := range strings.Split(live[grafanaManagedAnnotationsAnnotation], ",") {
-		if _, ok := configured[key]; !ok {
+		if _, ok := configured[key]; !ok && !reservedGrafanaAnnotation(key) {
 			delete(merged, key)
 		}
 	}
 	delete(merged, grafanaManagedAnnotationsAnnotation)
 	keys := make([]string, 0, len(configured))
 	for key, value := range configured {
-		if key == grafanaManagedAnnotationsAnnotation {
+		if reservedGrafanaAnnotation(key) {
 			continue
 		}
 		merged[key] = value
