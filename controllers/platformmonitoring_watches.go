@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
@@ -164,17 +165,21 @@ func requiredDiscoveryError(failed map[string]error, required []string) error {
 	return nil
 }
 
-func (r *PlatformMonitoringReconciler) own(b *builder.Builder, obj client.Object) *builder.Builder {
-	return b.Owns(obj, builder.WithPredicates(ownedChildPredicate()))
+// own watches obj as an owned child. Predicates replace ownedChildPredicate when given.
+func (r *PlatformMonitoringReconciler) own(b *builder.Builder, obj client.Object, predicates ...predicate.Predicate) *builder.Builder {
+	if len(predicates) == 0 {
+		predicates = []predicate.Predicate{ownedChildPredicate()}
+	}
+	return b.Owns(obj, builder.WithPredicates(predicates...))
 }
 
-func (r *PlatformMonitoringReconciler) ownIfServed(b *builder.Builder, groupVersion, kind string, obj client.Object) *builder.Builder {
+func (r *PlatformMonitoringReconciler) ownIfServed(b *builder.Builder, groupVersion, kind string, obj client.Object, predicates ...predicate.Predicate) *builder.Builder {
 	if !r.hasKind(groupVersion, kind) {
 		r.Log.Info("Skipping Owns: GVK not served; install CRDs then restart the manager",
 			"groupVersion", groupVersion, "kind", kind)
 		return b
 	}
-	return r.own(b, obj)
+	return r.own(b, obj, predicates...)
 }
 
 func (r *PlatformMonitoringReconciler) watchClusterScopedIfAllowed(b *builder.Builder, obj client.Object, mapFn handler.MapFunc) *builder.Builder {
@@ -230,7 +235,7 @@ func (r *PlatformMonitoringReconciler) addWatchBasedSources(b *builder.Builder) 
 	b = r.own(b, &rbacv1.RoleBinding{})
 
 	grafGV := grafv1.SchemeGroupVersion.String()
-	b = r.ownIfServed(b, grafGV, "Grafana", &grafv1.Grafana{})
+	b = r.ownIfServed(b, grafGV, "Grafana", &grafv1.Grafana{}, grafanaChildPredicate())
 	b = r.ownIfServed(b, grafGV, "GrafanaDashboard", &grafv1.GrafanaDashboard{})
 	b = r.ownIfServed(b, grafGV, "GrafanaDatasource", &grafv1.GrafanaDatasource{})
 
