@@ -64,10 +64,11 @@ in `annotations`, the operator copies them to the pod template only:
 - `monitoring.netcracker.com/grafana-admin-password-checksum`
 - any key with the `operator.grafana.com/` prefix
 
-If you change or remove a managed annotation on the Grafana custom resource, the change triggers a reconcile that
-restores it. This requires watch-based reconciliation, which is on unless `WATCH_BASED_RECONCILE` is `false` or `0`,
-and the Grafana CRD installed before the operator starts. Otherwise, only the periodic repair set by
-`RECONCILIATION_INTERVAL` restores the annotation. While `grafana.paused` is `true`, the operator does not restore it.
+If you change or remove a managed annotation on the Grafana custom resource, the next reconcile restores it. The
+change itself triggers that reconcile when watch-based reconciliation is on, which it is unless
+`WATCH_BASED_RECONCILE` is `false` or `0`, and the Grafana CRD was installed before the operator started. Otherwise,
+the next reconcile follows a change to the `PlatformMonitoring` spec, labels, or annotations, or the periodic repair
+set by `RECONCILIATION_INTERVAL`. While `grafana.paused` is `true`, the operator does not restore it.
 
 Example:
 
