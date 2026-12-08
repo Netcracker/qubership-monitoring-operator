@@ -78,15 +78,18 @@ var _ = Describe("Grafana CR annotation watch", Ordered, func() {
 	}
 
 	BeforeAll(func() {
-		originalInterval, intervalWasSet := os.LookupEnv("RECONCILIATION_INTERVAL")
-		Expect(os.Setenv("RECONCILIATION_INTERVAL", "0")).To(Succeed())
-		DeferCleanup(func() {
-			if intervalWasSet {
-				Expect(os.Setenv("RECONCILIATION_INTERVAL", originalInterval)).To(Succeed())
-				return
-			}
-			Expect(os.Unsetenv("RECONCILIATION_INTERVAL")).To(Succeed())
-		})
+		// The spec controls both settings so that an exported value cannot turn off the watch under test.
+		for name, value := range map[string]string{"RECONCILIATION_INTERVAL": "0", "WATCH_BASED_RECONCILE": "true"} {
+			original, wasSet := os.LookupEnv(name)
+			Expect(os.Setenv(name, value)).To(Succeed())
+			DeferCleanup(func() {
+				if wasSet {
+					Expect(os.Setenv(name, original)).To(Succeed())
+					return
+				}
+				Expect(os.Unsetenv(name)).To(Succeed())
+			})
+		}
 		prev := utils.PrivilegedRights
 		utils.PrivilegedRights = false
 		DeferCleanup(func() { utils.PrivilegedRights = prev })
