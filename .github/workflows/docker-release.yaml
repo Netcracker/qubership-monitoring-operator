@@ -1,19 +1,22 @@
 ---
 name: Monitoring Operator Release
-run-name: "Release: Monitoring Operator ${{ inputs.appVersion }} with Helm chart version ${{ inputs.version }}"
+# auto-release.cjs recognizes dry runs by the " (dry run)" suffix
+run-name: "Release ${{ inputs.appVersion || 'from Chart.yaml' }}${{ inputs.dry-run && ' (dry run)' || '' }}"
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version"
-        required: true
+        description: "Helm chart version for a release/** branch (defaults to the Chart.yaml version)"
+        required: false
+        default: ""
       appVersion:
-        description: "Application Version"
-        required: true
+        description: "Application version for a release/** branch (defaults to the Chart.yaml appVersion)"
+        required: false
+        default: ""
       dry-run:
         type: boolean
-        description: "Dry run"
+        description: "Dry run: build without pushing commits, tags, images, or releases"
         required: false
         default: true
       path-to-chart:
@@ -23,20 +26,57 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   check-tag:
+    name: Resolve and check the release version
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      version: ${{ steps.versions.outputs.version }}
+      app-version: ${{ steps.versions.outputs.app-version }}
     steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve the release versions
+        id: versions
+        env:
+          VERSION: ${{ inputs.version }}
+          APP_VERSION: ${{ inputs.appVersion }}
+          CHART_PATH: ${{ inputs.path-to-chart }}
+        run: |
+          if [[ "$GITHUB_REF_TYPE" != branch || ! "$GITHUB_REF_NAME" =~ ^(main|release/.+)$ ]]; then
+            echo "::error::Release from main or a release/** branch, not '${GITHUB_REF_NAME}'"
+            exit 1
+          fi
+          VERSION=${VERSION:-$(sed -n -E 's/^version:[[:space:]]*//p' "$CHART_PATH")}
+          APP_VERSION=${APP_VERSION:-$(sed -n -E 's/^appVersion:[[:space:]]*//p' "$CHART_PATH")}
+          # Validate on a scratch copy, so that an invalid version fails before anything is pushed
+          cp -r "$(dirname "$CHART_PATH")" "$RUNNER_TEMP/chart"
+          bash .github/scripts/set-chart-versions.sh "$RUNNER_TEMP/chart/Chart.yaml" "$VERSION" "$APP_VERSION"
+          if [[ "$GITHUB_REF_NAME" == main ]] && ! diff -rq "$(dirname "$CHART_PATH")" "$RUNNER_TEMP/chart"; then
+            echo "::error::main releases the versions in ${CHART_PATH}. Leave version and appVersion blank," \
+              "or change the versions through a pull request first."
+            exit 1
+          fi
+          echo "Release ${APP_VERSION} with chart version ${VERSION}" >> "$GITHUB_STEP_SUMMARY"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "app-version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
+
       - name: Check if tag exists
-        id: check_tag
         uses: netcracker/qubership-workflow-hub/actions/tag-action@cdfcd0a8abd7ba80d7a04a4e9debfb4e24995f1a # v3.0.1
         with:
           ref: ${{ github.ref }}
           check-tag: "true"
           create-tag: "false"
-          tag-name: v${{ github.event.inputs.appVersion }}
+          tag-name: v${{ steps.versions.outputs.app-version }}
 
   load-docker-build-components:
     needs: [ check-tag ]
@@ -83,49 +123,40 @@ jobs:
     needs: [ check-tag ]
     runs-on: ubuntu-latest
     steps:
-      - name: Change Chart Version Action
-        uses: netcracker/qubership-workflow-hub/actions/chart-version@cdfcd0a8abd7ba80d7a04a4e9debfb4e24995f1a # v3.0.1
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          new-chart-version: ${{ github.event.inputs.version }}
-          chart-app-version: ${{ github.event.inputs.appVersion }}
-          chart-yaml-path: ${{ github.event.inputs.path-to-chart }}
+          persist-credentials: false
 
-      - name: Commit and push chart version
+      - name: Commit the release versions and create the release tag
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ github.event.inputs.version }}
-          APP_VERSION: ${{ github.event.inputs.appVersion }}
-          CHART_PATH: ${{ github.event.inputs.path-to-chart }}
+          VERSION: ${{ needs.check-tag.outputs.version }}
+          APP_VERSION: ${{ needs.check-tag.outputs.app-version }}
+          CHART_PATH: ${{ inputs.path-to-chart }}
           REPO: ${{ github.repository }}
           REF_NAME: ${{ github.ref_name }}
           DRY_RUN: ${{ inputs.dry-run }}
         run: |
+          # On main, Chart.yaml already holds the release versions, so only a release/** override makes a commit
+          bash .github/scripts/set-chart-versions.sh "$CHART_PATH" "$VERSION" "$APP_VERSION"
           git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git remote set-url origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${REPO}.git"
-          IMAGES_TPL=charts/qubership-monitoring-operator/templates/_images.tpl
-          commit_message="Update chart version to ${VERSION}"
-          if [ "$DRY_RUN" != "true" ]; then
-            [[ "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::appVersion must be MAJOR.MINOR.PATCH"; exit 1; }
-            sed -i -E "s/^appVersion:.*/appVersion: ${APP_VERSION}/" "$CHART_PATH"
-            grep -qx "appVersion: ${APP_VERSION}" "$CHART_PATH" || { echo "::error::Failed to set appVersion in ${CHART_PATH}"; exit 1; }
-            sed -i -E "s#(ghcr\.io/netcracker/qubership-(monitoring-operator|monitoring-int-tests|etcd-certs-to-secret)):[a-zA-Z0-9._-]+#\1:${APP_VERSION}#" "$IMAGES_TPL"
-            pinned=$(grep -cE "ghcr\.io/netcracker/qubership-(monitoring-operator|monitoring-int-tests|etcd-certs-to-secret):${APP_VERSION//./\\.}\"" "$IMAGES_TPL" || true)
-            [ "$pinned" -eq 3 ] || { echo "::error::Expected 3 default images pinned to ${APP_VERSION} in ${IMAGES_TPL}, found ${pinned}"; exit 1; }
-            commit_message="${commit_message}, appVersion and default images to ${APP_VERSION}"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$CHART_PATH" "$(dirname "$CHART_PATH")/templates/_images.tpl"
+          refs=("refs/tags/v${APP_VERSION}")
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: bump version to ${APP_VERSION}"
+            refs+=("HEAD:refs/heads/${REF_NAME}")
+            [ "$DRY_RUN" != "true" ] || git show --stat HEAD
           fi
-          git add "$CHART_PATH" "$IMAGES_TPL"
-          git diff --staged --quiet && echo "No chart changes to commit" && exit 0
-          git commit -m "$commit_message"
-          git push origin "HEAD:${REF_NAME}"
-
-      - name: "Create release tag"
-        uses: netcracker/qubership-workflow-hub/actions/tag-action@cdfcd0a8abd7ba80d7a04a4e9debfb4e24995f1a # v3.0.1
-        with:
-          ref: ${{ github.ref }}
-          check-tag: "false"
-          create-tag: "true"
-          tag-name: v${{ github.event.inputs.appVersion }}
+          # The tag points at the commit whose Chart.yaml and _images.tpl hold the release versions
+          git tag "v${APP_VERSION}"
+          if [ "$DRY_RUN" == "true" ]; then
+            echo "Dry run: not pushing ${refs[*]}"
+            exit 0
+          fi
+          git remote set-url origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${REPO}.git"
+          git push --atomic origin "${refs[@]}"
 
   docker-build:
     permissions:
@@ -136,13 +167,14 @@ jobs:
       fail-fast: false
       matrix:
         component: ${{ fromJson(needs.load-docker-build-components.outputs.component) }}
-    needs: [ prepare-chart-and-tag, load-docker-build-components ]
+    needs: [ check-tag, prepare-chart-and-tag, load-docker-build-components ]
     steps:
       - name: "Docker Build"
         id: docker_build
         uses: netcracker/qubership-workflow-hub/actions/docker-action@cdfcd0a8abd7ba80d7a04a4e9debfb4e24995f1a # v3.0.1
         with:
-          ref: v${{ inputs.appVersion }}
+          # A dry run pushes no tag, so it builds the dispatched commit
+          ref: ${{ inputs.dry-run && github.sha || format('v{0}', needs.check-tag.outputs.app-version) }}
           download-artifact: false
           dry-run: ${{ inputs.dry-run }}
           component: ${{ toJson(matrix.component) }}
@@ -151,7 +183,8 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
 
   github-release:
-    needs: [docker-build]
+    if: ${{ !inputs.dry-run }}
+    needs: [ check-tag, docker-build ]
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -167,15 +200,15 @@ jobs:
         with:
           config-name: release-drafter-config.yml
           publish: 'false'
-          name: v${{ github.event.inputs.appVersion }}
-          tag: v${{ github.event.inputs.appVersion }}
-          version: ${{ github.event.inputs.appVersion }}
+          name: v${{ needs.check-tag.outputs.app-version }}
+          tag: v${{ needs.check-tag.outputs.app-version }}
+          version: ${{ needs.check-tag.outputs.app-version }}
           latest: 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   upload-assets:
-    needs: [github-release]
+    needs: [ check-tag, github-release ]
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -183,6 +216,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: v${{ needs.check-tag.outputs.app-version }}
           persist-credentials: false
 
       - name: Create archives
@@ -194,7 +228,77 @@ jobs:
       - name: Upload assets to release
         uses: netcracker/qubership-workflow-hub/actions/assets-action@cdfcd0a8abd7ba80d7a04a4e9debfb4e24995f1a # v3.0.1
         with:
-          tag: v${{ github.event.inputs.appVersion }}
+          tag: v${{ needs.check-tag.outputs.app-version }}
           item-path: ./dist
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  bump-version-pr:
+    name: Open the version bump pull request
+    needs: [ check-tag, upload-assets ]
+    permissions:
+      contents: write
+      pull-requests: write
+    runs-on: ubuntu-latest
+    steps:
+      # A pull request opened with GITHUB_TOKEN starts no workflows, so its required checks never run
+      - name: Create a GitHub App token
+        id: app_token
+        if: ${{ vars.GH_BUMP_VERSION_APP_CLIENT_ID != '' }}
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.GH_BUMP_VERSION_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GH_BUMP_VERSION_APP_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref_name }}
+          persist-credentials: false
+
+      - name: Bump to the next patch versions and open the pull request
+        env:
+          GH_TOKEN: ${{ steps.app_token.outputs.token || secrets.GITHUB_TOKEN }}
+          APP_TOKEN: ${{ steps.app_token.outputs.token != '' }}
+          VERSION: ${{ needs.check-tag.outputs.version }}
+          APP_VERSION: ${{ needs.check-tag.outputs.app-version }}
+          CHART_PATH: ${{ inputs.path-to-chart }}
+          REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          IFS=. read -r major minor patch <<< "$VERSION"
+          next_version="${major}.${minor}.$((10#$patch + 1))"
+          IFS=. read -r major minor patch <<< "$APP_VERSION"
+          next_app_version="${major}.${minor}.$((10#$patch + 1))"
+          bash .github/scripts/set-chart-versions.sh "$CHART_PATH" "$next_version" "$next_app_version"
+          git add "$CHART_PATH" "$(dirname "$CHART_PATH")/templates/_images.tpl"
+          if git diff --staged --quiet; then
+            echo "::notice::${REF_NAME} already has chart version ${next_version} and appVersion ${next_app_version}"
+            exit 0
+          fi
+          title="chore: bump version to ${next_app_version}"
+          branch="chore/bump-version-${next_app_version}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "$title"
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
+          # A re-run of this job replaces the bot branch and reuses its pull request
+          git push --force origin "HEAD:refs/heads/${branch}"
+          gh pr view "$branch" --repo "$REPO" >/dev/null 2>&1 \
+            || gh pr create --repo "$REPO" --base "$REF_NAME" --head "$branch" --title "$title" --body "$(cat <<EOF
+          Release v${APP_VERSION} is tagged, its images are published, and its draft GitHub release has the assets.
+
+          This pull request moves \`${REF_NAME}\` to the next versions:
+
+          - Chart version: ${VERSION} -> ${next_version}
+          - appVersion and the default project image tags in \`_images.tpl\`: ${APP_VERSION} -> ${next_app_version}
+
+          Check the release, publish the draft GitHub release, and merge this pull request.
+          EOF
+          )"
+          if [ "$APP_TOKEN" != "true" ]; then
+            echo "::notice::GH_BUMP_VERSION_APP_CLIENT_ID is not set, so GITHUB_TOKEN opened the pull request" \
+              "and its checks do not start on their own. Close and reopen it, or push to ${branch}, to start them."
+          fi

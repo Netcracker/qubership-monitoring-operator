@@ -361,6 +361,28 @@ helm install monitoring-operator charts/qubership-monitoring-operator \
 To install the integration tests too, add `--set integrationTests.install=true` and
 `--set integrationTests.image=<registry>/qubership-monitoring-int-tests:<tag>`.
 
+### Releasing
+
+The `Monitoring Operator Release` workflow (`.github/workflows/docker-release.yaml`) releases `main` or a
+`release/**` branch. Blank `version` and `appVersion` inputs default to the `Chart.yaml` values, so on `main` it
+releases the `appVersion` that `main` already carries. Explicit versions are for `release/**` branches only: `main`
+changes its versions through pull requests. The workflow tags `v<appVersion>`, publishes the images, drafts the
+GitHub release with the assets, and then opens a `chore: bump version to <next patch>` pull request against the
+released branch. Check the release and merge that pull request: the next release of the branch fails until you do.
+A dry run pushes nothing.
+
+The `Auto Release` workflow starts the release on `main` when a shipped dependency or image got a security fix since
+the latest release, or about a month after it. It decides after the weekly security scan, and on Mondays in case the
+scan did not run. It skips while the bump pull request is not merged. A failed release run on `main` pauses automatic
+releases until a release run on `main` succeeds.
+
+The workflow opens the bump pull request with a GitHub App token, so that the required checks start. Install an App
+with read and write access to contents and pull requests on the repository, then set its client ID in the
+`GH_BUMP_VERSION_APP_CLIENT_ID` variable and its private key in the `GH_BUMP_VERSION_APP_KEY` secret. Without the
+App, the workflow falls back to `GITHUB_TOKEN`. That needs **Allow GitHub Actions to create and approve pull
+requests** under Settings > Actions > General, and the checks of the pull request start only after someone closes
+and reopens it.
+
 ## License
 
 This project is licensed under the Apache License 2.0 - see the [LICENSE](LICENSE) file for details.
