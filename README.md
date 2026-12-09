@@ -344,6 +344,23 @@ make test
 make run
 ```
 
+#### Deploying images built from source
+
+As an alternative to `make run`, you can install the chart with your own images. The chart defaults pin the
+project images to the chart `appVersion`. On `main`, that is the next release, and its images are published only
+when that release is built. Override the images you built. First
+[install the CRDs](#1-install-or-upgrade-required-crds), because the command below skips them:
+
+```bash
+helm install monitoring-operator charts/qubership-monitoring-operator \
+  --skip-crds --namespace monitoring --create-namespace \
+  --set monitoringOperator.image=<registry>/qubership-monitoring-operator:<tag> \
+  --set etcdCertsJob.image=<registry>/qubership-etcd-certs-to-secret:<tag>
+```
+
+To install the integration tests too, add `--set integrationTests.install=true` and
+`--set integrationTests.image=<registry>/qubership-monitoring-int-tests:<tag>`.
+
 ## License
 
 This project is licensed under the Apache License 2.0 - see the [LICENSE](LICENSE) file for details.

@@ -7,12 +7,14 @@ Find a monitoring-operator image in various places.
 Image can be found from:
 * .Values.monitoringOperator.image from values file
 * or default value
+The release workflow keeps the default tags of the operator, int-tests, and etcd-certs-to-secret images
+equal to the Chart.yaml appVersion.
 */}}
 {{- define "monitoring.operator.image" -}}
   {{- if .Values.monitoringOperator.image -}}
     {{- printf "%s" .Values.monitoringOperator.image -}}
   {{- else -}}
-    {{- print "ghcr.io/netcracker/qubership-monitoring-operator:main" -}}
+    {{- print "ghcr.io/netcracker/qubership-monitoring-operator:0.89.0" -}}
   {{- end -}}
 {{- end -}}
 
@@ -400,7 +402,7 @@ Image can be found from:
   {{- if .Values.integrationTests.image -}}
     {{- printf "%s" .Values.integrationTests.image -}}
   {{- else -}}
-    {{- print "ghcr.io/netcracker/qubership-monitoring-int-tests:main" -}}
+    {{- print "ghcr.io/netcracker/qubership-monitoring-int-tests:0.89.0" -}}
   {{- end -}}
 {{- end -}}
 
@@ -433,6 +435,6 @@ Image can be found from:
   {{- if .Values.etcdCertsJob.image -}}
     {{- printf "%s" .Values.etcdCertsJob.image -}}
   {{- else -}}
-    {{- print "ghcr.io/netcracker/qubership-etcd-certs-to-secret:main" -}}
+    {{- print "ghcr.io/netcracker/qubership-etcd-certs-to-secret:0.89.0" -}}
   {{- end -}}
 {{- end -}}
