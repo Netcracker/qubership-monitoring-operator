@@ -19,6 +19,9 @@ for scraping the Kubernetes/OpenShift infrastructure.
 
 ## Quick Start
 
+Check out a published tag from [GitHub Releases](https://github.com/Netcracker/qubership-monitoring-operator/releases).
+Use the CRD and operator charts from that same checkout.
+
 ### Basic Installation
 
 To install the chart with the release name `monitoring-operator`:

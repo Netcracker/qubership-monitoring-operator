@@ -8,7 +8,8 @@ Helm values for the [Grafana converter](../../../installation/components/grafana
 | [non-privileged-values.yaml](non-privileged-values.yaml)   | The release has no cluster-wide rights. Converts legacy dashboards from listed namespaces.    |
 | [disabled-values.yaml](disabled-values.yaml)               | No product publishes legacy dashboards.                                                       |
 
-Apply a file on top of your other values:
+Check out the published release tag that matches your installed CRDs. Run this command from that checkout to apply
+a converter values file on top of your other values:
 
 ```bash
 helm upgrade --install monitoring-operator charts/qubership-monitoring-operator \

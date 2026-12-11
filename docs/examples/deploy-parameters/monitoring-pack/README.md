@@ -27,8 +27,9 @@ plus shared exporter configuration.
 3. **Pack-two** – provision a DEV-focused monitoring bundle (dedicated VMSingle/VMAgent/VMAlert, Grafana objects, and
 ingress) that reuses the exporters from pack-one via label selectors.
 
-Follow the sections below in order. The steps assume you already cloned this repository and have `kubectl` and `helm`
-configured against your target cluster.
+Check out a published release tag from
+[GitHub Releases](https://github.com/Netcracker/qubership-monitoring-operator/releases).
+Run the steps in order from that checkout with `kubectl` and `helm` configured for your target cluster.
 
 > **Namespaces used**
 >

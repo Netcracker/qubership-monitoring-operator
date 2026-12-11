@@ -43,15 +43,27 @@ module.exports = async function autoRelease({ github, context, core, now, branch
   const { data: tags } = await github.rest.git.listMatchingRefs({ owner, repo, ref: `tags/v${appVersion}` });
   const tagged = tags.some(t => t.ref === `refs/tags/v${appVersion}`);
 
-  // The release workflow tags the commit it was dispatched on, unless an explicit version adds a commit. Creation is
-  // the latest moment known to be released; a re-run moves run_started_at but keeps created_at.
+  // The first run uses the source commit it was dispatched on. A resume can run from a newer workflow commit,
+  // so recover the source and timestamp from the original tag.
   const releaseRun = runs.find(r => r.head_branch === branch && r.conclusion === 'success');
+  const resumeTag = /^Resume (v[0-9]+\.[0-9]+\.[0-9]+)$/.exec(releaseRun?.display_title ?? '')?.[1];
+  const resumedCommit = resumeTag
+    ? (await github.rest.repos.getCommit({ owner, repo, ref: resumeTag })).data
+    : undefined;
+  const originalRun = resumedCommit
+    ? runs.filter(r => r.head_branch === branch && r.head_sha === resumedCommit.sha
+      && !r.display_title.startsWith('Resume ')).at(-1)
+    : undefined;
   const latest = releaseRun ? undefined : (await github.rest.repos.getLatestRelease({ owner, repo })).data;
-  const releasedAt = new Date(releaseRun ? releaseRun.created_at : latest.published_at);
-  const releasedCommit = releaseRun ? releaseRun.head_sha : latest.tag_name;
-  const releaseSource = releaseRun
-    ? `${workflowId} run ${releaseRun.id} created at ${releaseRun.created_at} on ${releaseRun.head_sha}`
-    : `${latest.tag_name}, published at ${latest.published_at}`;
+  const releaseDate = resumedCommit ? originalRun?.created_at ?? resumedCommit.commit.committer.date
+    : releaseRun ? releaseRun.created_at : latest.published_at;
+  const releasedAt = new Date(releaseDate);
+  const releasedCommit = resumedCommit?.sha ?? releaseRun?.head_sha ?? latest.tag_name;
+  const releaseSource = resumedCommit
+    ? `${resumeTag} at ${releasedCommit}, restored by ${workflowId} run ${releaseRun.id}`
+    : releaseRun
+      ? `${workflowId} run ${releaseRun.id} created at ${releaseRun.created_at} on ${releasedCommit}`
+      : `${latest.tag_name}, published at ${latest.published_at}`;
   core.info(`Latest release: ${releaseSource}`);
 
   // The release workflow commits or opens pull requests for "chore: bump version to x.y.z", so those alone are no

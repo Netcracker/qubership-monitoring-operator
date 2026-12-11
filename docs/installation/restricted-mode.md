@@ -10,6 +10,9 @@ Helm credential.
 
 ## Install prerequisites
 
+Check out a tag from [GitHub Releases](https://github.com/Netcracker/qubership-monitoring-operator/releases).
+Run the commands from that checkout so the CRDs, RBAC manifests, and operator chart come from the same release.
+
 The administrator identity creates the release namespace and installs the CRDs:
 
 ```bash
@@ -58,8 +61,6 @@ helm install monitoring-operator charts/qubership-monitoring-operator \
   --namespace monitoring \
   --values restricted-values.yaml
 ```
-
-Use the same chart version for the CRDs, administrator-provided RBAC, and Helm release.
 
 ## Verify the installation
 

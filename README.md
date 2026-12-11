@@ -140,14 +140,17 @@ kubectl apply --server-side --force-conflicts -f charts/qubership-monitoring-crd
 Ordinary `helm upgrade` does not upgrade CRDs. Alternatively, an Argo CD Application pointed to the CRD Helm chart
 can apply the complete CRD set. Before transferring existing Helm-managed CRDs to Argo CD, run the one-time
 `kubectl apply --server-side --force-conflicts` command above so Argo CD does not encounter field-ownership conflicts.
-Example application's spec:
+Choose a tag from [GitHub Releases](https://github.com/Netcracker/qubership-monitoring-operator/releases).
+Replace `vX.Y.Z` in both Applications' `source.targetRevision` fields with that tag.
+
+Example CRD Application spec:
 
 ```yaml
 project: default
 source:
   repoURL: https://github.com/Netcracker/qubership-monitoring-operator
   path: charts/qubership-monitoring-crds
-  targetRevision: main # Use the same release branch or tag as the operator Application
+  targetRevision: refs/tags/vX.Y.Z
 destination:
   server: https://kubernetes.default.svc
   namespace: monitoring
@@ -182,7 +185,7 @@ without pruning:
    finish before starting the upgrade.
 2. Update and manually sync the CRD Application without pruning. This installs the v5 CRDs while retaining the v4
    Grafana and GrafanaDataSource CRDs needed as migration inputs.
-3. Set `source.helm.skipCrds: true` on the operator Application, update it to the same target revision, and manually sync
+3. Set `source.helm.skipCrds: true` on the operator Application, update it to the same release tag, and manually sync
    it without pruning.
 4. Wait for `PlatformMonitoring` to report `Successful=True`, the v5 Grafana resource to become ready, and every v5
    GrafanaDatasource to report successful synchronization. Verify any datasource UID that must remain stable.
@@ -348,12 +351,13 @@ make run
 
 As an alternative to `make run`, you can install the chart with your own images. The chart defaults pin the
 project images to the chart `appVersion`. On `main`, that is the next release, and its images are published only
-when that release is built. Set `registry` and `tag` to the images you built. First
-[install the CRDs](#1-install-or-upgrade-required-crds), because the command below skips them:
+when that release is built. Set `registry` and `tag` to the images you built. Run both commands from the same
+development checkout.
 
 ```bash
 registry=ghcr.io/netcracker
 tag=main
+kubectl apply --server-side --force-conflicts -f charts/qubership-monitoring-crds/crds/
 helm install monitoring-operator charts/qubership-monitoring-operator \
   --skip-crds --namespace monitoring --create-namespace \
   --set "monitoringOperator.image=${registry}/qubership-monitoring-operator:${tag}" \
@@ -372,8 +376,20 @@ changes its versions through pull requests. The workflow tags `v<appVersion>` an
 integration tests, etcd certificate helper, and monitoring transfer images with the exact `appVersion` tag for
 Linux AMD64 and ARM64. It then drafts the GitHub release, uploads the assets from the tagged commit, and opens a
 `chore: bump version to <next patch>` pull request against the released branch. Publish the draft before merging
-that pull request. Both steps must be complete before the next release on the same branch. Re-run failed jobs
-to resume a partial release after fixing the cause. A dry run builds the images without pushing them.
+that pull request. Both steps must be complete before the next release on the same branch. A dry run builds the
+images with the resolved chart and application versions without publishing them.
+
+For a transient failure, rerun the failed jobs. If the workflow needs a fix after creating the Git tag, run the
+updated workflow from the release branch with `resume-tag` set to that tag. Leave `version` and `appVersion`
+blank. For example, to resume a release from `main`:
+
+```bash
+gh workflow run docker-release.yaml --ref main -f resume-tag=vX.Y.Z -f dry-run=false
+```
+
+Replace `vX.Y.Z` with the partial release's tag. The workflow uses the tagged source and publishes the missing
+artifacts while keeping the existing tag and image aliases. A live resume accepts the branch's current release
+or the preceding patch after a version bump, while the tag for the new version is still absent.
 
 The `Auto Release` workflow starts the release on `main` when a shipped dependency or image got a security fix since
 the latest release, or about a month after it. It decides after the weekly security scan, and on Mondays in case the
