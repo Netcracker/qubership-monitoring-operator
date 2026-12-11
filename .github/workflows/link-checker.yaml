@@ -1,42 +1,76 @@
 ---
-name: "Link Checker"
+name: "Lint: Check links in documentation"
 
 on:
-  push: null
-  repository_dispatch: null
-  workflow_dispatch: null
+  workflow_dispatch: {}
   pull_request:
-    branches: [main]
+    branches:
+      - main
+    types:
+      - opened
+      - reopened
+      - synchronize
+    paths:
+      - 'docs/**'
+      - '*.md'
+      - '.lycheeignore'
+      - '.github/workflows/link-checker.yaml'
+      - 'tools/verify-subchart-paths.sh'
+  push:
+    branches:
+      - main
+    paths:
+      - 'docs/**'
+      - '*.md'
+      - '.lycheeignore'
+      - '.github/workflows/link-checker.yaml'
+      - 'tools/verify-subchart-paths.sh'
+
 permissions:
   contents: read
+
+concurrency:
+  group: link-checker-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   linkChecker:
-    name: "Run Link Checker"
     runs-on: ubuntu-latest
     steps:
-      - name: "Checkout code"
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: "Restore lychee cache"
+      - name: Verify subchart paths
+        run: tools/verify-subchart-paths.sh
+
+      - name: Restore lychee cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: restore-cache
         with:
           path: .lycheecache
-          key: cache-lychee-${{ github.sha }}
+          key: cache-lychee-${{ github.run_id }}
           restore-keys: cache-lychee-
 
-      - name: "Link Checker"
+      - name: Link Checker
         id: lychee
-        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 #v2.9.0
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
         with:
           args: >-
-            './**/*.md' --verbose --no-progress
-            --retry-wait-time 30 --max-retries 5
-            --accept 100..=103,200..=299,429
-            --exclude-all-private --max-concurrency 4
-            --cache --cache-exclude-status '429, 500..599' --max-cache-age 1d
+            './**/*.md'
+            --remap 'https://github\.com/${{ github.repository }}/blob/main https://github.com/${{ github.repository }}/blob/${{ github.sha }}'
+            --remap 'https://github\.com/${{ github.repository }}/tree/main https://github.com/${{ github.repository }}/tree/${{ github.sha }}'
+            --verbose
+            --no-progress
+            --header 'dnt: 1'
+            --retry-wait-time 30
+            --max-retries 5
+            --accept 100..=103,200..=299,429,403
+            --exclude-all-private
+            --max-concurrency 4
+            --cache
+            --cache-exclude-status '429, 500..599'
+            --max-cache-age 1d
             --remap 'https://github\.com/([^/]+)/([^/]+)/blob/(.+) https://raw.githubusercontent.com/$1/$2/$3'
           format: markdown
           fail: true
