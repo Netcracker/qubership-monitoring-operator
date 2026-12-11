@@ -39,7 +39,7 @@
         },
         "image": {
             "type": "string",
-            "description": "Network latency exporter image to deploy.\nDefault: ghcr.io/netcracker/qubership-network-latency-exporter:main"
+            "description": "Network latency exporter image to deploy.\nDefault: ghcr.io/netcracker/qubership-network-latency-exporter with the release tag pinned in the chart."
         },
         "install": {
             "type": "boolean",

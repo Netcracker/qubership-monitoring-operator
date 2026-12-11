@@ -45,7 +45,7 @@
         },
         "image": {
             "type": "string",
-            "description": "Image to use for cloud-events-exporter deployment.\nDefaults: ghcr.io/netcracker/qubership-kube-events-reader:main"
+            "description": "Image to use for cloud-events-exporter deployment.\nDefault: ghcr.io/netcracker/qubership-kube-events-reader with the release tag pinned in the chart."
         },
         "install": {
             "type": "boolean",

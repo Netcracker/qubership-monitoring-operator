@@ -1,19 +1,27 @@
 ---
 name: Monitoring Operator Release
-run-name: "Release: Monitoring Operator ${{ inputs.appVersion }} with Helm chart version ${{ inputs.version }}"
+# auto-release.cjs recognizes dry runs by the " (dry run)" suffix
+run-name: >-
+  ${{ inputs.resume-tag != '' && format('Resume {0}', inputs.resume-tag) || format('Release {0}', inputs.appVersion || 'from Chart.yaml') }}${{ inputs.dry-run && ' (dry run)' || '' }}
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version"
-        required: true
+        description: "Helm chart version for a release/** branch (defaults to the Chart.yaml version)"
+        required: false
+        default: ""
       appVersion:
-        description: "Application Version"
-        required: true
+        description: "Application version for a release/** branch (defaults to the Chart.yaml appVersion)"
+        required: false
+        default: ""
+      resume-tag:
+        description: "Existing release tag to resume (vMAJOR.MINOR.PATCH)"
+        required: false
+        default: ""
       dry-run:
         type: boolean
-        description: "Dry run"
+        description: "Dry run: build without pushing commits, tags, images, or releases"
         required: false
         default: true
       path-to-chart:
@@ -23,20 +31,110 @@ on:
 
 permissions: {}
 
+concurrency:
+  # Tags, images, and release drafts are shared by all release branches.
+  group: monitoring-operator-release
+  cancel-in-progress: false
+
 jobs:
   check-tag:
+    name: Resolve and check the release version
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      version: ${{ steps.versions.outputs.version }}
+      app-version: ${{ steps.versions.outputs.app-version }}
+      image-tags: ${{ steps.versions.outputs.image-tags }}
+      source-sha: ${{ steps.versions.outputs.source-sha }}
     steps:
-      - name: Check if tag exists
-        id: check_tag
-        uses: netcracker/qubership-workflow-hub/actions/tag-action@bea3f70f0a42c5e19af0ab3d5ea2d64b9114730c # v3.1.0
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.ref }}
-          check-tag: "true"
-          create-tag: "false"
-          tag-name: v${{ github.event.inputs.appVersion }}
+          fetch-depth: ${{ inputs.resume-tag != '' && '0' || '1' }}
+          persist-credentials: false
+
+      - name: Resolve the release versions
+        id: versions
+        env:
+          VERSION: ${{ inputs.version }}
+          APP_VERSION: ${{ inputs.appVersion }}
+          CHART_PATH: ${{ inputs.path-to-chart }}
+          DRY_RUN: ${{ inputs.dry-run }}
+          RESUME_TAG: ${{ inputs.resume-tag }}
+        run: |
+          if [[ "$GITHUB_REF_TYPE" != branch || ! "$GITHUB_REF_NAME" =~ ^(main|release/.+)$ ]]; then
+            echo "::error::Release from main or a release/** branch."
+            exit 1
+          fi
+          source_sha=$GITHUB_SHA
+          scratch=$(mktemp -d "$RUNNER_TEMP/chart.XXXXXX")
+          mkdir -p "$scratch/templates"
+          image_template="$(dirname "$CHART_PATH")/templates/_images.tpl"
+          if [[ -n "$RESUME_TAG" ]]; then
+            if [[ ! "$RESUME_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || -n "$VERSION" || -n "$APP_VERSION" ]]; then
+              echo "::error::Use an existing vMAJOR.MINOR.PATCH tag and leave version and appVersion blank."
+              exit 1
+            fi
+            if ! source_sha=$(git rev-parse --verify "refs/tags/${RESUME_TAG}^{commit}") ||
+              ! git merge-base --is-ancestor "$source_sha" "$GITHUB_SHA"; then
+              echo "::error::${RESUME_TAG} must point to a commit reachable from ${GITHUB_REF_NAME}."
+              exit 1
+            fi
+            git show "${source_sha}:${CHART_PATH#./}" > "$scratch/Chart.yaml"
+            git show "${source_sha}:${image_template#./}" > "$scratch/templates/_images.tpl"
+          else
+            cp "$CHART_PATH" "$scratch/Chart.yaml"
+            cp "$image_template" "$scratch/templates/_images.tpl"
+          fi
+          VERSION=${VERSION:-$(sed -n -E 's/^version:[[:space:]]*//p' "$scratch/Chart.yaml")}
+          APP_VERSION=${APP_VERSION:-$(sed -n -E 's/^appVersion:[[:space:]]*//p' "$scratch/Chart.yaml")}
+          if [[ -n "$RESUME_TAG" && "$RESUME_TAG" != "v${APP_VERSION}" ]]; then
+            echo "::error::${RESUME_TAG} does not match the tagged chart appVersion ${APP_VERSION}."
+            exit 1
+          fi
+          cp -r "$scratch" "$scratch.original"
+          bash .github/scripts/set-chart-versions.sh "$scratch/Chart.yaml" "$VERSION" "$APP_VERSION"
+          if [[ -n "$RESUME_TAG" || "$GITHUB_REF_NAME" == main ]] && ! diff -rq "$scratch.original" "$scratch"; then
+            echo "::error::main and resumed tags must already contain the release chart and image versions."
+            exit 1
+          fi
+          if [[ "$DRY_RUN" != true && -z "$RESUME_TAG" ]]; then
+            if git ls-remote --exit-code --refs origin "refs/tags/v${APP_VERSION}"; then
+              echo "::error::Tag v${APP_VERSION} already exists. Use resume-tag to resume this release."
+              exit 1
+            else
+              result=$?
+              if [[ "$result" -ne 2 ]]; then
+                exit "$result"
+              fi
+            fi
+          fi
+          if [[ -n "$RESUME_TAG" && "$DRY_RUN" != true ]]; then
+            branch_app_version=$(sed -n -E 's/^appVersion:[[:space:]]*//p' "$CHART_PATH")
+            if [[ "$branch_app_version" != "$APP_VERSION" ]]; then
+              patch=${APP_VERSION##*.}
+              next_version="${APP_VERSION%.*}.$((10#$patch + 1))"
+              if [[ "$branch_app_version" != "$next_version" ]] ||
+                git show-ref --verify --quiet "refs/tags/v${branch_app_version}"; then
+                echo "::error::${RESUME_TAG} is older than the current release slot on ${GITHUB_REF_NAME}."
+                exit 1
+              fi
+            fi
+          fi
+          echo "Release ${APP_VERSION} with chart version ${VERSION}" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "source-sha=${source_sha}"
+            echo "version=${VERSION}"
+            echo "app-version=${APP_VERSION}"
+            if [[ -n "$RESUME_TAG" ]]; then
+              # A newer release may already own the major and minor aliases.
+              echo "image-tags=${APP_VERSION}"
+            else
+              minor_version=${APP_VERSION%.*}
+              echo "image-tags=${APP_VERSION},${minor_version},${minor_version%.*}"
+            fi
+          } >> "$GITHUB_OUTPUT"
 
   load-docker-build-components:
     needs: [ check-tag ]
@@ -50,87 +148,146 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.check-tag.outputs.source-sha }}
           persist-credentials: false
 
       - name: Load Docker Configuration
         id: load_component
         run: |
-          verify=$(cat "$GITHUB_WORKSPACE/.github/docker-release-config.json" | jq '
-          def verify_structure:
-          .components as $components
-          | .platforms as $platforms
-          | ($components | type == "array")
-          and (all($components[]; has("name") and has("file") and has("context")))
-          and ($platforms | type == "string");
-          verify_structure
-          | if . then true else false end
-          ')
-          if [ ${verify} == 'true' ]; then
-            echo "✅ $GITHUB_WORKSPACE/.github/docker-release--config.json file is valid"
-            components=$(jq -c ".components" "$GITHUB_WORKSPACE/.github/docker-release-config.json")
-            platforms=$(jq -c ".platforms" "$GITHUB_WORKSPACE/.github/docker-release-config.json")
-          else
-            echo "❗ $GITHUB_WORKSPACE/.github/docker-release-config.json file is invalid"
-            echo "❗ $GITHUB_WORKSPACE/.github/docker-release-config.json file is invalid" >> $GITHUB_STEP_SUMMARY
-            exit 1
-          fi
-          echo "components=${components}" >> $GITHUB_OUTPUT
-          echo "platforms=${platforms}" >> $GITHUB_OUTPUT
+          config=.github/docker-release-config.json
+          components=$(jq -ce '.components | select(type == "array" and length > 0)' "$config")
+          platforms=$(jq -er '.platforms | strings | select(length > 0)' "$config")
+          component_rows=$(jq -c '.[]' <<< "$components")
+          while IFS= read -r component; do
+            name=$(jq -er '.name | strings | select(length > 0)' <<< "$component")
+            file=$(jq -er '.file | strings | select(length > 0)' <<< "$component")
+            context=$(jq -er '.context | strings | select(length > 0)' <<< "$component")
+            if [[ ! -f "$file" || ! -d "$context" ]]; then
+              echo "::error::${name} has an invalid Dockerfile (${file}) or build context (${context})"
+              exit 1
+            fi
+          done <<< "$component_rows"
+          echo "components=${components}" >> "$GITHUB_OUTPUT"
+          echo "platforms=${platforms}" >> "$GITHUB_OUTPUT"
 
   prepare-chart-and-tag:
     permissions:
       contents: write
-    needs: [ check-tag ]
+    needs: [ check-tag, load-docker-build-components ]
     runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.prepare.outputs.sha }}
     steps:
-      - name: Change Chart Version Action
-        uses: netcracker/qubership-workflow-hub/actions/chart-version@bea3f70f0a42c5e19af0ab3d5ea2d64b9114730c # v3.1.0
+      - name: Checkout code
+        if: ${{ !inputs.dry-run && inputs.resume-tag == '' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          new-chart-version: ${{ github.event.inputs.version }}
-          chart-app-version: ${{ github.event.inputs.appVersion }}
-          chart-yaml-path: ${{ github.event.inputs.path-to-chart }}
+          persist-credentials: false
 
-      - name: Commit and push chart version
+      - name: Resolve the commit for the build
+        id: prepare
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ github.event.inputs.version }}
-          APP_VERSION: ${{ github.event.inputs.appVersion }}
-          CHART_PATH: ${{ github.event.inputs.path-to-chart }}
-          REPO: ${{ github.repository }}
-          REF_NAME: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check-tag.outputs.version }}
+          APP_VERSION: ${{ needs.check-tag.outputs.app-version }}
+          CHART_PATH: ${{ inputs.path-to-chart }}
+          SOURCE_SHA: ${{ needs.check-tag.outputs.source-sha }}
+          DRY_RUN: ${{ inputs.dry-run }}
+          RESUME_TAG: ${{ inputs.resume-tag }}
         run: |
+          if [[ "$DRY_RUN" == true || -n "$RESUME_TAG" ]]; then
+            echo "sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          drafts=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" --jq '.[] | select(.draft) | .tag_name')
+          if [[ -n "$drafts" ]]; then
+            echo "::error::Publish the existing release draft before creating another one: ${drafts//$'\n'/, }"
+            exit 1
+          fi
+          # A version override can create a commit on a release branch.
+          bash .github/scripts/set-chart-versions.sh "$CHART_PATH" "$VERSION" "$APP_VERSION"
           git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git remote set-url origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${REPO}.git"
-          git add "$CHART_PATH"
-          git diff --staged --quiet && echo "No chart changes to commit" && exit 0
-          git commit -m "Update chart version and appVersion to ${VERSION} and ${APP_VERSION}"
-          git push origin "HEAD:${REF_NAME}"
-
-      - name: "Create release tag"
-        uses: netcracker/qubership-workflow-hub/actions/tag-action@bea3f70f0a42c5e19af0ab3d5ea2d64b9114730c # v3.1.0
-        with:
-          ref: ${{ github.ref }}
-          check-tag: "false"
-          create-tag: "true"
-          tag-name: v${{ github.event.inputs.appVersion }}
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$CHART_PATH" "$(dirname "$CHART_PATH")/templates/_images.tpl"
+          refs=("refs/tags/v${APP_VERSION}")
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: bump version to ${APP_VERSION}"
+            refs+=("HEAD:refs/heads/${GITHUB_REF_NAME}")
+          fi
+          git tag "v${APP_VERSION}"
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git push --atomic origin "${refs[@]}"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   docker-build:
     permissions:
-      contents: write
+      contents: read
       packages: write
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         component: ${{ fromJson(needs.load-docker-build-components.outputs.component) }}
-    needs: [ prepare-chart-and-tag, load-docker-build-components ]
+    needs: [ check-tag, prepare-chart-and-tag, load-docker-build-components ]
     steps:
-      - name: "Docker Build"
-        id: docker_build
+      - name: Checkout the build sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare-chart-and-tag.outputs.sha }}
+          persist-credentials: false
+
+      - name: Set the release versions in the dry-run build context
+        if: ${{ inputs.dry-run && inputs.resume-tag == '' }}
+        env:
+          VERSION: ${{ needs.check-tag.outputs.version }}
+          APP_VERSION: ${{ needs.check-tag.outputs.app-version }}
+          CHART_PATH: ${{ inputs.path-to-chart }}
+        run: bash .github/scripts/set-chart-versions.sh "$CHART_PATH" "$VERSION" "$APP_VERSION"
+
+      - name: Check the exact image tag before resuming
+        id: existing
+        if: ${{ inputs.resume-tag != '' && !inputs.dry-run }}
+        env:
+          APP_VERSION: ${{ needs.check-tag.outputs.app-version }}
+          COMPONENT: ${{ matrix.component.name }}
+          GH_TOKEN: ${{ github.token }}
+          PLATFORMS: ${{ needs.load-docker-build-components.outputs.platforms }}
+        run: |
+          image="${GITHUB_REPOSITORY_OWNER,,}/${COMPONENT}"
+          token=$(curl --fail --silent --show-error --retry 3 --max-time 30 \
+            --user "$GITHUB_ACTOR:$GH_TOKEN" "https://ghcr.io/token?service=ghcr.io&scope=repository:${image}:pull" |
+            jq -er '.token | strings | select(length > 0)')
+          echo "::add-mask::$token"
+          manifest=$(mktemp)
+          index_types="application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json"
+          status=$(curl --silent --show-error --retry 3 --max-time 30 --output "$manifest" --write-out '%{http_code}' \
+            --header "Authorization: Bearer ${token}" --header "Accept: ${index_types}" \
+            "https://ghcr.io/v2/${image}/manifests/${APP_VERSION}")
+          if [[ "$status" == 404 ]] &&
+            jq -e 'any(.errors[]?; .code == "MANIFEST_UNKNOWN" or .code == "NAME_UNKNOWN")' "$manifest" >/dev/null; then
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          elif [[ "$status" == 200 ]]; then
+            if ! jq -e --arg platforms "$PLATFORMS" \
+              '[.manifests[] | "\(.platform.os)/\(.platform.architecture)"] as $available
+               | all($platforms | split(",")[]; . as $platform | $available | index($platform) != null)' \
+              "$manifest" >/dev/null; then
+              echo "::error::Existing ${image}:${APP_VERSION} does not contain all required platforms."
+              exit 1
+            fi
+            echo "Keeping existing ${image}:${APP_VERSION}."
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Could not check ${image}:${APP_VERSION} in GHCR (HTTP ${status})."
+            exit 1
+          fi
+
+      - name: Build the Docker image
+        if: ${{ steps.existing.outputs.present != 'true' }}
         uses: netcracker/qubership-workflow-hub/actions/docker-action@bea3f70f0a42c5e19af0ab3d5ea2d64b9114730c # v3.1.0
         with:
-          ref: v${{ inputs.appVersion }}
+          checkout: false
+          ref: ${{ needs.prepare-chart-and-tag.outputs.sha }}
+          tags: ${{ needs.check-tag.outputs.image-tags }}
           download-artifact: false
           dry-run: ${{ inputs.dry-run }}
           component: ${{ toJson(matrix.component) }}
@@ -139,50 +296,178 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
 
   github-release:
-    needs: [docker-build]
+    if: ${{ !inputs.dry-run }}
+    needs: [ check-tag, prepare-chart-and-tag, docker-build ]
     permissions:
       contents: write
     runs-on: ubuntu-latest
+    outputs:
+      id: ${{ steps.existing.outputs.id || steps.draft.outputs.id }}
     steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          ref: ${{ github.ref_name }}
-          persist-credentials: false
-      - name: Run Release Drafter
+      - name: Find the release for this tag
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.check-tag.outputs.app-version }}
+        run: |
+          releases=$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases")
+          release_id=$(jq -r --arg tag "$TAG" '[.[][] | select(.tag_name == $tag)][0].id // empty' <<< "$releases")
+          if [[ -n "$release_id" ]]; then
+            echo "Keeping the existing release for ${TAG}."
+          else
+            draft_tags=$(jq -r '.[][] | select(.draft) | .tag_name' <<< "$releases")
+            if [[ -n "$draft_tags" ]]; then
+              echo "::error::Publish the existing release draft before creating another one: ${draft_tags//$'\n'/, }"
+              exit 1
+            fi
+          fi
+          echo "id=${release_id}" >> "$GITHUB_OUTPUT"
+
+      - name: Draft release notes from the tagged commit
+        id: draft
+        if: ${{ steps.existing.outputs.id == '' }}
         uses: netcracker/release-drafter@130c08399304912ffe90e9604e4328f2fdcd7619 # v1.0.1
         with:
           config-name: release-drafter-config.yml
+          commitish: ${{ needs.prepare-chart-and-tag.outputs.sha }}
           publish: 'false'
-          name: v${{ github.event.inputs.appVersion }}
-          tag: v${{ github.event.inputs.appVersion }}
-          version: ${{ github.event.inputs.appVersion }}
-          latest: 'true'
+          name: v${{ needs.check-tag.outputs.app-version }}
+          tag: v${{ needs.check-tag.outputs.app-version }}
+          version: ${{ needs.check-tag.outputs.app-version }}
+          latest: ${{ inputs.resume-tag != '' && 'false' || 'true' }}
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
 
   upload-assets:
-    needs: [github-release]
+    needs: [ check-tag, prepare-chart-and-tag, github-release ]
     permissions:
       contents: write
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout the tagged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare-chart-and-tag.outputs.sha }}
+          persist-credentials: false
+
+      - name: Upload the release archive if missing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.github-release.outputs.id }}
+          TAG: v${{ needs.check-tag.outputs.app-version }}
+        run: |
+          archive_dir=$(mktemp -d "$RUNNER_TEMP/release-assets.XXXXXX")
+          archive="$archive_dir/dist.zip"
+          for attempt in 1 2 3; do
+            assets=$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets")
+            asset=$(jq -c '[.[][] | select(.name == "dist.zip")][0]' <<< "$assets")
+            case "$(jq -r '.state // empty' <<< "$asset")" in
+              uploaded)
+                echo "Keeping the existing dist.zip."
+                exit 0
+                ;;
+              starter)
+                # GitHub can leave an empty starter asset after a failed upload.
+                asset_id=$(jq -er '.id' <<< "$asset")
+                gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}"
+                ;;
+              '')
+                ;;
+              *)
+                echo "::error::dist.zip has an unexpected upload state."
+                exit 1
+                ;;
+            esac
+            if [[ ! -f "$archive" ]]; then
+              tar -czf "$archive_dir/helm-charts.tar.gz" charts
+              tar -cf "$archive_dir/docs.tar" docs
+              zip -j "$archive" "$archive_dir/helm-charts.tar.gz" "$archive_dir/docs.tar"
+            fi
+            if gh release upload "$TAG" "$archive" --repo "$GITHUB_REPOSITORY"; then
+              exit 0
+            fi
+            if [[ "$attempt" != 3 ]]; then
+              sleep "$attempt"
+            fi
+          done
+          echo "::error::Could not upload dist.zip for ${TAG}. Resume the release to retry without replacing it."
+          exit 1
+
+  bump-version-pr:
+    name: Open the version bump pull request
+    needs: [ check-tag, upload-assets ]
+    permissions:
+      contents: write
+      pull-requests: write
+    runs-on: ubuntu-latest
+    steps:
+      # An App token starts the bump pull request checks without manual approval.
+      - name: Create a GitHub App token
+        id: app_token
+        if: ${{ vars.GH_BUMP_VERSION_APP_CLIENT_ID != '' }}
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.GH_BUMP_VERSION_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GH_BUMP_VERSION_APP_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.ref_name }}
           persist-credentials: false
 
-      - name: Create archives
-        run: |
-          mkdir -p dist
-          tar -czf dist/helm-charts.tar.gz -C . charts
-          tar -cf dist/docs.tar -C . docs
-
-      - name: Upload assets to release
-        uses: netcracker/qubership-workflow-hub/actions/assets-action@bea3f70f0a42c5e19af0ab3d5ea2d64b9114730c # v3.1.0
-        with:
-          tag: v${{ github.event.inputs.appVersion }}
-          item-path: ./dist
+      - name: Bump to the next patch versions and open the pull request
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.app_token.outputs.token || secrets.GITHUB_TOKEN }}
+          APP_TOKEN: ${{ steps.app_token.outputs.token != '' }}
+          VERSION: ${{ needs.check-tag.outputs.version }}
+          APP_VERSION: ${{ needs.check-tag.outputs.app-version }}
+          CHART_PATH: ${{ inputs.path-to-chart }}
+          REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          IFS=. read -r major minor patch <<< "$VERSION"
+          next_version="${major}.${minor}.$((10#$patch + 1))"
+          IFS=. read -r major minor patch <<< "$APP_VERSION"
+          next_app_version="${major}.${minor}.$((10#$patch + 1))"
+          current_version=$(sed -n -E 's/^version:[[:space:]]*//p' "$CHART_PATH")
+          current_app_version=$(sed -n -E 's/^appVersion:[[:space:]]*//p' "$CHART_PATH")
+          if [[ "$current_version" != "$VERSION" || "$current_app_version" != "$APP_VERSION" ]]; then
+            echo "::notice::${REF_NAME} already changed its chart or application version. Inspect its versions before releasing again."
+            exit 0
+          fi
+          title="chore: bump version to ${next_app_version}"
+          branch="chore/bump-version-${REF_NAME}/${next_app_version}"
+          open_pr=$(gh pr list --repo "$REPO" --head "$branch" --base "$REF_NAME" --state open --json number --jq '.[0].number // empty')
+          if [[ -n "$open_pr" ]]; then
+            echo "::notice::Version bump pull request #${open_pr} is already open."
+            exit 0
+          fi
+          bash .github/scripts/set-chart-versions.sh "$CHART_PATH" "$next_version" "$next_app_version"
+          git add "$CHART_PATH" "$(dirname "$CHART_PATH")/templates/_images.tpl"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "$title"
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
+          # A previous attempt can leave a branch if opening its pull request fails.
+          remote_ref="refs/heads/${branch}"
+          previous=$(git ls-remote --refs origin "$remote_ref")
+          previous=${previous%%$'\t'*}
+          git push --force-with-lease="${remote_ref}:${previous}" origin "HEAD:${remote_ref}"
+          gh pr create --repo "$REPO" --base "$REF_NAME" --head "$branch" --title "$title" --body "$(cat <<EOF
+          Release v${APP_VERSION} is tagged, its images are published, and its GitHub release has the assets.
+
+          This pull request moves \`${REF_NAME}\` to the next versions:
+
+          - Chart version: ${VERSION} -> ${next_version}
+          - appVersion and the default project image tags in \`_images.tpl\`: ${APP_VERSION} -> ${next_app_version}
+
+          Check the release, publish it if it is still a draft, and merge this pull request.
+          EOF
+          )"
+          if [ "$APP_TOKEN" != "true" ]; then
+            echo "::notice::GH_BUMP_VERSION_APP_CLIENT_ID is not set, so GITHUB_TOKEN opened the pull request" \
+              "and its checks require approval on the pull request."
+          fi

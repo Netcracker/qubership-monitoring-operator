@@ -3,3 +3,6 @@ paths:
     ignore:
     - 'shellcheck reported issue in this script: SC2086:info.+'
     - 'shellcheck reported issue in this script: SC2002:style.+'
+    # GitHub grants Dependabot alerts to GITHUB_TOKEN through this scope, and actionlint 1.7.12 does not list it yet:
+    # https://github.com/rhysd/actionlint/issues/713
+    - 'unknown permission scope "vulnerability-alerts"'

@@ -83,8 +83,7 @@
         },
         "image": {
             "type": "string",
-            "description": "Image to use for version-exporter deployment",
-            "default": "ghcr.io/netcracker/qubership-version-exporter:main"
+            "description": "Image to use for version-exporter deployment.\nDefault: ghcr.io/netcracker/qubership-version-exporter with the release tag pinned in the chart."
         },
         "imagePullPolicy": {
             "type": "string",
