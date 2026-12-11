@@ -48,6 +48,7 @@ function fakeGitHub({
   releaseRuns = [],
   comparisons = {},
   appVersion = '4.0.8',
+  published = true,
   tags = [],
 } = {}) {
   const dispatches = [];
@@ -67,10 +68,18 @@ function fakeGitHub({
     rest: {
       repos: {
         getLatestRelease: async () => ({ data: { tag_name: 'v4.0.7', published_at: RELEASED_AT } }),
+        getReleaseByTag: async ({ tag }) => {
+          assert.strictEqual(tag, 'v4.0.7');
+          if (published === null) {
+            throw Object.assign(new Error('Not Found'), { status: 404 });
+          }
+          return { data: { draft: !published } };
+        },
         getContent: async ({ path, ref }) => {
-          assert.deepStrictEqual({ path, ref }, { path: 'charts/qubership-monitoring-operator/Chart.yaml', ref: 'main' });
+          assert.strictEqual(path, 'charts/qubership-monitoring-operator/Chart.yaml');
+          assert.ok(ref === 'main' || releaseRuns.some(run => run.head_sha === ref));
           return { data: { content: Buffer.from(`version: 1.6.1
-appVersion: ${appVersion}
+appVersion: ${ref === 'main' ? appVersion : '4.0.7'}
 `).toString('base64') } };
         },
         compareCommitsWithBasehead: async ({ basehead }) => {
@@ -430,6 +439,19 @@ describe('autoRelease', () => {
       { now: new Date('2026-10-19T06:00:00Z') });
     assert.strictEqual(decision.reason, 'a month has passed since the latest release');
   });
+
+  for (const [state, published] of [['a draft', false], ['invisible to the token', null]]) {
+    it(`skips after the bump was merged when the previous release is ${state}`, async () => {
+      const github = fakeGitHub({
+        releaseRuns: [releaseRun('2026-09-18T12:00:00Z')],
+        dependabotFixed: [dependabotAlert()],
+        published,
+      });
+      const decision = await decide(github);
+      assert.deepStrictEqual({ release: decision.release, reason: decision.reason, dispatches: github.dispatches },
+        { release: false, reason: 'publish the GitHub release for v4.0.7 before releasing again', dispatches: [] });
+    });
+  }
 
   for (const status of ['requested', 'waiting', 'pending', 'queued', 'in_progress', 'action_required']) {
     it(`skips while a docker-release.yaml run is ${status}`, async () => {

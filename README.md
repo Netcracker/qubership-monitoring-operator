@@ -122,9 +122,13 @@ before applying the CRDs.
 
 **Install from source:**
 
+Choose a published tag from [GitHub Releases](https://github.com/Netcracker/qubership-monitoring-operator/releases)
+and use it for both charts. To deploy a development checkout, see
+[Deploying images built from source](#deploying-images-built-from-source) for the image overrides.
+
 ```bash
-# Clone the repository
-git clone https://github.com/Netcracker/qubership-monitoring-operator.git
+# Replace vX.Y.Z with the published release tag
+git clone --branch vX.Y.Z https://github.com/Netcracker/qubership-monitoring-operator.git
 
 cd qubership-monitoring-operator
 
@@ -208,11 +212,7 @@ Cluster RBAC cleanup runs afterward. Do not remove finalizers manually during or
 **Install from source:**
 
 ```bash
-# Clone the repository
-git clone https://github.com/Netcracker/qubership-monitoring-operator.git
-cd qubership-monitoring-operator
-
-# Install the operator from local charts
+# Install the operator from the same checkout as the CRDs
 # This will automatically create a PlatformMonitoring resource with default configuration
 helm install monitoring-operator charts/qubership-monitoring-operator \
   --skip-crds \
@@ -348,28 +348,32 @@ make run
 
 As an alternative to `make run`, you can install the chart with your own images. The chart defaults pin the
 project images to the chart `appVersion`. On `main`, that is the next release, and its images are published only
-when that release is built. Override the images you built. First
+when that release is built. Set `registry` and `tag` to the images you built. First
 [install the CRDs](#1-install-or-upgrade-required-crds), because the command below skips them:
 
 ```bash
+registry=ghcr.io/netcracker
+tag=main
 helm install monitoring-operator charts/qubership-monitoring-operator \
   --skip-crds --namespace monitoring --create-namespace \
-  --set monitoringOperator.image=<registry>/qubership-monitoring-operator:<tag> \
-  --set etcdCertsJob.image=<registry>/qubership-etcd-certs-to-secret:<tag>
+  --set "monitoringOperator.image=${registry}/qubership-monitoring-operator:${tag}" \
+  --set "etcdCertsJob.image=${registry}/qubership-etcd-certs-to-secret:${tag}"
 ```
 
 To install the integration tests too, add `--set integrationTests.install=true` and
-`--set integrationTests.image=<registry>/qubership-monitoring-int-tests:<tag>`.
+`--set "integrationTests.image=${registry}/qubership-monitoring-int-tests:${tag}"`.
 
 ### Releasing
 
 The `Monitoring Operator Release` workflow (`.github/workflows/docker-release.yaml`) releases `main` or a
 `release/**` branch. Blank `version` and `appVersion` inputs default to the `Chart.yaml` values, so on `main` it
 releases the `appVersion` that `main` already carries. Explicit versions are for `release/**` branches only: `main`
-changes its versions through pull requests. The workflow tags `v<appVersion>`, publishes the images, drafts the
-GitHub release with the assets, and then opens a `chore: bump version to <next patch>` pull request against the
-released branch. Check the release and merge that pull request: the next release of the branch fails until you do.
-A dry run pushes nothing.
+changes its versions through pull requests. The workflow tags `v<appVersion>` and publishes the operator,
+integration tests, etcd certificate helper, and monitoring transfer images with the exact `appVersion` tag for
+Linux AMD64 and ARM64. It then drafts the GitHub release, uploads the assets from the tagged commit, and opens a
+`chore: bump version to <next patch>` pull request against the released branch. Publish the draft before merging
+that pull request. Both steps must be complete before the next release on the same branch. Re-run failed jobs
+to resume a partial release after fixing the cause. A dry run builds the images without pushing them.
 
 The `Auto Release` workflow starts the release on `main` when a shipped dependency or image got a security fix since
 the latest release, or about a month after it. It decides after the weekly security scan, and on Mondays in case the
@@ -380,8 +384,8 @@ The workflow opens the bump pull request with a GitHub App token, so that the re
 with read and write access to contents and pull requests on the repository, then set its client ID in the
 `GH_BUMP_VERSION_APP_CLIENT_ID` variable and its private key in the `GH_BUMP_VERSION_APP_KEY` secret. Without the
 App, the workflow falls back to `GITHUB_TOKEN`. That needs **Allow GitHub Actions to create and approve pull
-requests** under Settings > Actions > General, and the checks of the pull request start only after someone closes
-and reopens it.
+requests** under Settings > Actions > General. A maintainer can select **Approve workflows to run** on the pull
+request to start its checks.
 
 ## License
 

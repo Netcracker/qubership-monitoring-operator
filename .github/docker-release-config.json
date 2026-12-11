@@ -12,7 +12,7 @@
         },
         {
             "name": "qubership-monitoring-int-tests",
-            "file": "test/robot-tests/Dockerfile ",
+            "file": "test/robot-tests/Dockerfile",
             "context": "test/robot-tests"
         },
         {

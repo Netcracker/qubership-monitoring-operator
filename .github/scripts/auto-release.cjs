@@ -8,7 +8,8 @@ const DAY = 24 * 3600 * 1000;
  * A release is due when a security fix has landed on the branch since the latest release, or on the weekly run
  * nearest to one month after it. Nothing is released while the branch has only version-bump commits since the
  * release, or while a run of the release workflow is not completed. The latest release is the newest successful run
- * of the release workflow on the branch, or the latest GitHub release when the branch has no such run. Dry runs of the
+ * of the release workflow on the branch, or the latest GitHub release when the branch has no such run. The draft from
+ * a successful run must also be published before the next release. Dry runs of the
  * release workflow publish nothing, so they do not count as runs. Nothing is released while the tag of the branch's
  * Chart.yaml appVersion exists, because the version bump pull request of the latest release is not merged yet.
  *
@@ -38,15 +39,14 @@ module.exports = async function autoRelease({ github, context, core, now, branch
     ? lastCompleted
     : undefined;
 
-  const { data: chart } = await github.rest.repos.getContent({ owner, repo, path: CHART, ref: branch });
-  const appVersion = /^appVersion:\s*(\S+)/m.exec(Buffer.from(chart.content, 'base64').toString())?.[1];
+  const appVersion = await appVersionAt({ github, owner, repo, ref: branch });
   const { data: tags } = await github.rest.git.listMatchingRefs({ owner, repo, ref: `tags/v${appVersion}` });
   const tagged = tags.some(t => t.ref === `refs/tags/v${appVersion}`);
 
-  const { data: latest } = await github.rest.repos.getLatestRelease({ owner, repo });
   // The release workflow tags the commit it was dispatched on, unless an explicit version adds a commit. Creation is
   // the latest moment known to be released; a re-run moves run_started_at but keeps created_at.
   const releaseRun = runs.find(r => r.head_branch === branch && r.conclusion === 'success');
+  const latest = releaseRun ? undefined : (await github.rest.repos.getLatestRelease({ owner, repo })).data;
   const releasedAt = new Date(releaseRun ? releaseRun.created_at : latest.published_at);
   const releasedCommit = releaseRun ? releaseRun.head_sha : latest.tag_name;
   const releaseSource = releaseRun
@@ -94,6 +94,25 @@ module.exports = async function autoRelease({ github, context, core, now, branch
   } else {
     reason = `no security fixes, next monthly release is due around ${anniversary.toISOString().slice(0, 10)}`;
   }
+  if (release && releaseRun) {
+    const releasedVersion = await appVersionAt({ github, owner, repo, ref: releasedCommit });
+    const tag = `v${releasedVersion}`;
+    try {
+      const { data } = await github.rest.repos.getReleaseByTag({ owner, repo, tag });
+      if (data.draft) {
+        release = false;
+      }
+    } catch (error) {
+      if (error.status !== 404) {
+        throw error;
+      }
+      // A read-only token may not see a draft release.
+      release = false;
+    }
+    if (!release) {
+      reason = `publish the GitHub release for ${tag} before releasing again`;
+    }
+  }
   // A release run that started while the alerts were read may already publish these fixes, and one that
   // finished changed the latest release or the pause this decision relied on
   if (release && runState(await releaseRuns({ github, owner, repo, workflowId })) !== runState(runs)) {
@@ -131,6 +150,17 @@ module.exports = async function autoRelease({ github, context, core, now, branch
 };
 
 const CHART = 'charts/qubership-monitoring-operator/Chart.yaml';
+
+async function appVersionAt({ github, owner, repo, ref }) {
+  const { data: chart } = await github.rest.repos.getContent({ owner, repo, path: CHART, ref });
+  const appVersion = /^appVersion:[ \t]*([0-9]+\.[0-9]+\.[0-9]+)[ \t]*\r?$/m.exec(
+    Buffer.from(chart.content, 'base64').toString(),
+  )?.[1];
+  if (!appVersion) {
+    throw new Error(`${CHART} at ${ref} must specify appVersion as MAJOR.MINOR.PATCH`);
+  }
+  return appVersion;
+}
 
 // Every run of the release workflow on every branch except dry runs, newest first. A re-run keeps the creation time of
 // its run, so only the whole list shows an old run that runs again.
