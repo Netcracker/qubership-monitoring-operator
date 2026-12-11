@@ -84,7 +84,8 @@ module.exports = async function autoRelease({ github, context, core, now, branch
   // A weekly run falls at most 3.5 days from the anniversary. Waiting for the first run after it instead would
   // stretch the interval towards five weeks.
   const anniversary = new Date(releasedAt);
-  anniversary.setUTCMonth(anniversary.getUTCMonth() + 1);
+  anniversary.setUTCMonth(anniversary.getUTCMonth() + 2, 0);
+  anniversary.setUTCDate(Math.min(releasedAt.getUTCDate(), anniversary.getUTCDate()));
   const monthElapsed = now.getTime() >= anniversary.getTime() - 3.5 * DAY;
 
   let release = false;

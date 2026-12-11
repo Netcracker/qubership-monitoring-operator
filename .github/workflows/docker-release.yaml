@@ -123,16 +123,18 @@ jobs:
             fi
           fi
           echo "Release ${APP_VERSION} with chart version ${VERSION}" >> "$GITHUB_STEP_SUMMARY"
-          echo "source-sha=${source_sha}" >> "$GITHUB_OUTPUT"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "app-version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
-          if [[ -n "$RESUME_TAG" ]]; then
-            # A newer release may already own the major and minor aliases.
-            echo "image-tags=${APP_VERSION}" >> "$GITHUB_OUTPUT"
-          else
-            minor_version=${APP_VERSION%.*}
-            echo "image-tags=${APP_VERSION},${minor_version},${minor_version%.*}" >> "$GITHUB_OUTPUT"
-          fi
+          {
+            echo "source-sha=${source_sha}"
+            echo "version=${VERSION}"
+            echo "app-version=${APP_VERSION}"
+            if [[ -n "$RESUME_TAG" ]]; then
+              # A newer release may already own the major and minor aliases.
+              echo "image-tags=${APP_VERSION}"
+            else
+              minor_version=${APP_VERSION%.*}
+              echo "image-tags=${APP_VERSION},${minor_version},${minor_version%.*}"
+            fi
+          } >> "$GITHUB_OUTPUT"
 
   load-docker-build-components:
     needs: [ check-tag ]
