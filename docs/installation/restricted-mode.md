@@ -10,8 +10,11 @@ Helm credential.
 
 ## Install prerequisites
 
-Check out a tag from [GitHub Releases](https://github.com/Netcracker/qubership-monitoring-operator/releases).
-Run the commands from that checkout so the CRDs, RBAC manifests, and operator chart come from the same release.
+Once published, check out `v0.89.0` or later from
+[GitHub Releases](https://github.com/Netcracker/qubership-monitoring-operator/releases). Run the commands from that
+checkout so the CRDs, RBAC manifests, and operator chart come from the same release. For development before that
+release, use a `main` checkout that contains the RBAC manifests in this guide and follow the
+[development image overrides](../../README.md#deploying-images-built-from-source) for the Helm installation.
 
 The administrator identity creates the release namespace and installs the CRDs:
 

@@ -471,9 +471,11 @@ See the complete
 reference before enabling authentication, forwarded headers, TLS, metrics, or
 advanced pod settings.
 
-Apply the values through the normal monitoring chart installation or upgrade
-process. For the example below, run Helm from the published release checkout
-that matches your CRDs. The Helm release name is `monitoring-operator`.
+Apply the values through the normal monitoring chart installation or upgrade process. Use a published checkout of
+`v0.89.0` or later that matches your CRDs once the release is available. Until then, use a `main` checkout that
+contains the Grafana MCP templates and follow the
+[development image overrides](../../README.md#deploying-images-built-from-source). The Helm release name is
+`monitoring-operator`.
 
 ```bash
 helm upgrade --install monitoring-operator \
