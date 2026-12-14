@@ -236,9 +236,11 @@ jobs:
           ref: ${{ needs.prepare-chart-and-tag.outputs.sha }}
           persist-credentials: false
 
-      - name: Attach the build commit to a local branch
-        # Docker metadata uses the local Git branch and the exact build commit.
-        run: git switch --force-create "$GITHUB_REF_NAME" HEAD
+      - name: Tag the build commit locally for Docker metadata
+        # Docker metadata derives the image version from the checked-out Git ref.
+        env:
+          APP_VERSION: ${{ needs.check-tag.outputs.app-version }}
+        run: git tag "v${APP_VERSION}" HEAD
 
       - name: Set the release versions in the dry-run build context
         if: ${{ inputs.dry-run && inputs.resume-tag == '' }}
