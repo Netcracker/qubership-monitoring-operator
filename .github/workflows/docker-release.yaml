@@ -236,6 +236,10 @@ jobs:
           ref: ${{ needs.prepare-chart-and-tag.outputs.sha }}
           persist-credentials: false
 
+      - name: Attach the build commit to a local branch
+        # Docker metadata uses the local Git branch and the exact build commit.
+        run: git switch --force-create "$GITHUB_REF_NAME" HEAD
+
       - name: Set the release versions in the dry-run build context
         if: ${{ inputs.dry-run && inputs.resume-tag == '' }}
         env:
