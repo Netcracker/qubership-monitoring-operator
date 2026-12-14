@@ -34,6 +34,7 @@ permissions: {}
 concurrency:
   # Live releases share tags, images, and drafts across release branches.
   group: ${{ inputs.dry-run && 'monitoring-operator-release-dry-run' || 'monitoring-operator-release' }}
+  queue: max
   cancel-in-progress: false
 
 jobs:
