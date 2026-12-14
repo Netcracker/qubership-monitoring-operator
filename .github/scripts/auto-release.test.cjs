@@ -52,12 +52,14 @@ async function decide({
   deferredRunIds = [],
   openDrafts = [],
   releaseByTag = { draft: false },
+  commitsByTag = {},
   versions = { main: '0.89.1', [releasedSha]: '0.89.0' },
   dryRun = false,
 } = {}) {
   const dispatches = [];
   const failures = [];
   const summaryLines = [];
+  const comparisons = [];
   let runReads = 0;
   const github = {
     paginate: async (method, params, map) => {
@@ -92,6 +94,10 @@ async function decide({
           return { data: { content } };
         },
         getLatestRelease: async () => ({ data: release }),
+        getCommit: async ({ ref }) => {
+          assert.ok(commitsByTag[ref], `Unexpected release tag ${ref}`);
+          return { data: commitsByTag[ref] };
+        },
         listReleases: async () => ({ data: [release, ...openDrafts] }),
         getReleaseByTag: async ({ tag }) => {
           assert.equal(tag, 'v0.89.0');
@@ -100,7 +106,10 @@ async function decide({
           }
           return { data: releaseByTag };
         },
-        compareCommitsWithBasehead: async () => ({ data: { ahead_by: aheadBy, commits } }),
+        compareCommitsWithBasehead: async ({ basehead }) => {
+          comparisons.push(basehead);
+          return { data: { ahead_by: aheadBy, commits } };
+        },
       },
     },
   };
@@ -119,7 +128,7 @@ async function decide({
     workflowId,
     dryRun,
   });
-  return { decision, dispatches, failures, summaryLines };
+  return { decision, dispatches, failures, summaryLines, comparisons };
 }
 
 for (const [year, lastDay, previousMonday, nearestMonday] of [
@@ -340,4 +349,32 @@ test('reports the total and the inspected count when the comparison is truncated
   });
   assert.equal(decision.release, true);
   assert.ok(summaryLines.some(line => line.includes('352 total, 250 inspected, 250 excluding version bumps')));
+});
+
+test('a resumed release uses the tagged commit and the original release date', async () => {
+  const resumeSha = '7be2c4d33c286908f8828bc9341bfd99e6fd2b4f';
+  const resumeRun = {
+    ...publishedRun,
+    id: 43,
+    head_sha: resumeSha,
+    display_title: 'Resume v0.89.0',
+    created_at: '2024-02-14T12:00:00Z',
+    updated_at: '2024-02-14T12:15:00Z',
+  };
+  const options = {
+    runs: [resumeRun, { ...publishedRun, conclusion: 'failure' }],
+    commitsByTag: { 'v0.89.0': { sha: releasedSha, commit: { committer: { date: '2024-01-20T12:00:00Z' } } } },
+    versions: { main: '0.89.1', [releasedSha]: '0.89.0', [resumeSha]: '0.89.0' },
+    dryRun: true,
+  };
+
+  const early = await decide({ ...options, now: new Date('2024-02-19T06:00:00Z') });
+  assert.deepEqual(early.comparisons, [`${releasedSha}...main`]);
+  assert.equal(early.decision.release, false);
+  assert.equal(early.decision.reason, 'no security fixes, next monthly release is due around 2024-02-29');
+
+  const due = await decide({ ...options, now: new Date('2024-02-26T06:00:00Z') });
+  assert.deepEqual(due.comparisons, [`${releasedSha}...main`]);
+  assert.equal(due.decision.release, true);
+  assert.equal(due.decision.reason, 'a month has passed since the latest release');
 });
