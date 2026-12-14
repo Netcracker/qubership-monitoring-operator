@@ -35,7 +35,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: read
+      # Draft releases are visible only with repository write access.
+      contents: write
       # starts docker-release.yaml and checks whether a release run is in progress
       actions: write
       # reads code scanning alerts

@@ -18,12 +18,12 @@ const runtimeFix = {
     package: { ecosystem: 'go', name: 'golang.org/x/net' },
   },
 };
-const imageFix = {
+const sourceFix = {
   number: 2,
   fixed_at: fixedAt,
-  tool: { name: 'Trivy' },
-  rule: { id: 'CVE-2023-44487', security_severity_level: 'high' },
-  most_recent_instance: { category: 'qubership-monitoring-operator:main@linux/amd64' },
+  tool: { name: 'CodeQL' },
+  rule: { id: 'go/path-injection', security_severity_level: 'high' },
+  most_recent_instance: { category: '/language:go' },
 };
 const publishedRun = {
   id: 42,
@@ -33,6 +33,8 @@ const publishedRun = {
   conclusion: 'success',
   display_title: 'Release 0.89.0',
   created_at: latestRelease.published_at,
+  updated_at: '2024-01-31T12:15:00Z',
+  run_attempt: 1,
 };
 const change = message => ({ parents: [{}], commit: { message } });
 
@@ -40,23 +42,36 @@ async function decide({
   now = new Date('2024-02-05T06:00:00Z'),
   release = latestRelease,
   commits = [change('fix: update monitoring defaults')],
+  aheadBy = commits.length,
   dependabotFixed = [],
   dependabotOpen = [],
   codeScanningFixed = [],
   tags = [],
   runs = [],
   nextRuns = runs,
+  deferredRunIds = [],
+  openDrafts = [],
   releaseByTag = { draft: false },
+  versions = { main: '0.89.1', [releasedSha]: '0.89.0' },
   dryRun = false,
 } = {}) {
   const dispatches = [];
   const failures = [];
+  const summaryLines = [];
   let runReads = 0;
   const github = {
-    paginate: async (method, params) => (await method(params)).data,
+    paginate: async (method, params, map) => {
+      const response = await method(params);
+      return map ? map(response, () => {}) : response.data;
+    },
     rest: {
       actions: {
         listWorkflowRuns: async () => ({ data: runReads++ === 0 ? runs : nextRuns }),
+        listJobsForWorkflowRunAttempt: async ({ run_id, attempt_number }) => {
+          assert.equal(attempt_number, runs.find(run => run.id === run_id).run_attempt);
+          const jobs = [{ name: 'Release deferred', conclusion: deferredRunIds.includes(run_id) ? 'success' : 'skipped' }];
+          return { data: { jobs } };
+        },
         createWorkflowDispatch: async params => { dispatches.push(params); },
       },
       codeScanning: {
@@ -72,10 +87,12 @@ async function decide({
       git: { listMatchingRefs: async () => ({ data: tags.map(ref => ({ ref })) }) },
       repos: {
         getContent: async ({ ref }) => {
-          const version = ref === releasedSha ? '0.89.0' : '0.89.1';
-          return { data: { content: Buffer.from(`appVersion: ${version}\n`).toString('base64') } };
+          assert.ok(versions[ref], `Unexpected chart ref ${ref}`);
+          const content = Buffer.from(`appVersion: ${versions[ref]}\n`).toString('base64');
+          return { data: { content } };
         },
         getLatestRelease: async () => ({ data: release }),
+        listReleases: async () => ({ data: [release, ...openDrafts] }),
         getReleaseByTag: async ({ tag }) => {
           assert.equal(tag, 'v0.89.0');
           if (releaseByTag === null) {
@@ -83,13 +100,13 @@ async function decide({
           }
           return { data: releaseByTag };
         },
-        compareCommitsWithBasehead: async () => ({ data: { ahead_by: commits.length, commits } }),
+        compareCommitsWithBasehead: async () => ({ data: { ahead_by: aheadBy, commits } }),
       },
     },
   };
   const summary = {
     addHeading() { return this; },
-    addRaw() { return this; },
+    addRaw(line) { summaryLines.push(line); return this; },
     addTable() { return this; },
     async write() {},
   };
@@ -102,7 +119,7 @@ async function decide({
     workflowId,
     dryRun,
   });
-  return { decision, dispatches, failures };
+  return { decision, dispatches, failures, summaryLines };
 }
 
 for (const [year, lastDay, previousMonday, nearestMonday] of [
@@ -150,15 +167,15 @@ test('starts a release before the monthly threshold for a fixed shipped Dependab
 });
 
 test('counts a fixed Code Scanning alert in a dry run without dispatching', async () => {
-  const { decision, dispatches } = await decide({ codeScanningFixed: [imageFix], dryRun: true });
+  const { decision, dispatches } = await decide({ codeScanningFixed: [sourceFix], dryRun: true });
   assert.deepEqual(decision, {
     release: true,
     reason: 'security fixes since the latest release',
     fixes: [{
-      source: 'Trivy',
+      source: 'CodeQL',
       number: 2,
       severity: 'high',
-      subject: 'CVE-2023-44487 (qubership-monitoring-operator:main@linux/amd64)',
+      subject: 'go/path-injection (/language:go)',
       fixedAt,
     }],
   });
@@ -246,4 +263,81 @@ test('skips when a release run starts while the decision is being made', async (
   assert.equal(decision.release, false);
   assert.equal(decision.reason, 'docker-release.yaml runs changed while deciding');
   assert.deepEqual(dispatches, []);
+});
+
+for (const [label, alert] of [
+  ['a fix that predates the release', { ...runtimeFix, fixed_at: '2024-01-30T12:00:00Z' }],
+  ['a development dependency fix', { ...runtimeFix, dependency: { ...runtimeFix.dependency, scope: 'development' } }],
+  ['a repository tooling fix', { ...runtimeFix, dependency: { ...runtimeFix.dependency, manifest_path: 'tools/go.mod' } }],
+]) {
+  test(`does not release early for ${label}`, async () => {
+    const { decision, dispatches } = await decide({ dependabotFixed: [alert] });
+    assert.equal(decision.release, false);
+    assert.deepEqual(decision.fixes, []);
+    assert.deepEqual(dispatches, []);
+  });
+}
+
+test('does not release early when an image scan records a fix after the release', async () => {
+  const { decision, dispatches } = await decide({
+    codeScanningFixed: ['Grype', 'Trivy'].map(name => ({ ...sourceFix, tool: { name } })),
+  });
+  assert.equal(decision.release, false);
+  assert.deepEqual(decision.fixes, []);
+  assert.deepEqual(dispatches, []);
+});
+
+test('skips dispatch while a maintenance release draft is open', async () => {
+  const { decision, dispatches, failures } = await decide({
+    dependabotFixed: [runtimeFix],
+    openDrafts: [{ tag_name: 'v0.88.2', draft: true }],
+  });
+  assert.equal(decision.release, false);
+  assert.equal(decision.reason, 'publish the existing GitHub release draft for v0.88.2 before releasing again');
+  assert.deepEqual(dispatches, []);
+  assert.deepEqual(failures, []);
+});
+
+test('ignores a release attempt deferred before publication when evaluating the next release', async () => {
+  const { decision, dispatches, failures } = await decide({
+    dependabotFixed: [runtimeFix],
+    runs: [{ ...publishedRun, id: 43, created_at: '2024-02-02T12:00:00Z' }, publishedRun],
+    deferredRunIds: [43],
+  });
+  assert.equal(decision.reason, 'security fixes since the latest release');
+  assert.equal(dispatches.length, 1);
+  assert.deepEqual(failures, []);
+});
+
+for (const version of ['0.89.0', '0.89.1']) {
+  test(`a later successful retry clears the pause only for the same version (${version})`, async () => {
+    const secondSha = '7be2c4d33c286908f8828bc9341bfd99e6fd2b4f';
+    const { decision, dispatches, failures } = await decide({
+      dependabotFixed: [runtimeFix],
+      runs: [{
+        ...publishedRun,
+        id: 43,
+        head_sha: secondSha,
+        conclusion: 'failure',
+        created_at: '2024-01-31T12:16:00Z',
+        updated_at: '2024-01-31T12:17:00Z',
+      }, { ...publishedRun, run_attempt: 2, updated_at: '2024-01-31T12:30:00Z' }],
+      versions: { main: '0.89.1', [releasedSha]: '0.89.0', [secondSha]: version },
+    });
+    const recovered = version === '0.89.0';
+    assert.equal(decision.release, recovered);
+    assert.equal(dispatches.length, recovered ? 1 : 0);
+    assert.equal(failures.length, recovered ? 0 : 1);
+  });
+}
+
+test('reports the total and the inspected count when the comparison is truncated', async () => {
+  const { decision, summaryLines } = await decide({
+    now: new Date('2024-03-04T06:00:00Z'),
+    aheadBy: 352,
+    commits: Array.from({ length: 250 }, () => change('fix: update monitoring defaults')),
+    dryRun: true,
+  });
+  assert.equal(decision.release, true);
+  assert.ok(summaryLines.some(line => line.includes('352 total, 250 inspected, 250 excluding version bumps')));
 });

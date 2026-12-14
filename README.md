@@ -391,10 +391,13 @@ Replace `vX.Y.Z` with the partial release's tag. The workflow uses the tagged so
 artifacts while keeping the existing tag and image aliases. A live resume accepts the branch's current release
 or the preceding patch after a version bump, while the tag for the new version is still absent.
 
-The `Auto Release` workflow starts the release on `main` when a shipped dependency or image got a security fix since
-the latest release, or about a month after it. It decides after the weekly security scan, and on Mondays in case the
-scan did not run. It skips while the bump pull request is not merged. A failed release run on `main` pauses automatic
-releases until a release run on `main` succeeds.
+The `Auto Release` workflow starts a release when `main` has unreleased changes and either a security alert was
+fixed after the latest release or about a month has passed. It counts Dependabot fixes for shipped runtime
+dependencies and source code scanning fixes. It decides after the weekly security scan and on Mondays in case the
+scan did not run. Grype and Trivy image alerts are excluded from the early release decision until it can compare
+the released image with the current `main` image.
+An open draft or an unmerged version bump pull request defers the release. A failed release run on `main` pauses
+automatic releases until a release succeeds, including a successful retry for the same version.
 
 The workflow opens the bump pull request with a GitHub App token, so that the required checks start. Install an App
 with read and write access to contents and pull requests on the repository, then set its client ID in the

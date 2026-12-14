@@ -1,6 +1,8 @@
 'use strict';
 
 const DAY = 24 * 3600 * 1000;
+const RESUME_TITLE = /^Resume (v[0-9]+\.[0-9]+\.[0-9]+)$/;
+const IMAGE_SCANNERS = new Set(['Grype', 'Trivy']);
 
 /**
  * Decides whether to release, and starts the release workflow when it should.
@@ -13,10 +15,9 @@ const DAY = 24 * 3600 * 1000;
  * release workflow publish nothing, so they do not count as runs. Nothing is released while the tag of the branch's
  * Chart.yaml appVersion exists, because the version bump pull request of the latest release is not merged yet.
  *
- * When the newest completed run of the release workflow on the branch did not succeed, nothing is released and the
- * job fails, because that run may have stopped after publishing some artifacts or after the version bump. The runs of
- * the release workflow are read again right before the dispatch, and any change since the first read skips the
- * release.
+ * A failed release pauses automation until a release succeeds or a later attempt recovers the same version. A run
+ * deferred before publishing because another draft exists does not count as a release attempt. The runs of the
+ * release workflow are read again right before dispatch, and any change since the first read skips the release.
  *
  * @param {object} args
  * @param {object} args.github the Octokit client of actions/github-script
@@ -33,11 +34,39 @@ module.exports = async function autoRelease({ github, context, core, now, branch
 
   const runs = await releaseRuns({ github, owner, repo, workflowId });
   const releaseRunning = runs.some(r => r.status !== 'completed');
-  const lastCompleted = runs.find(r => r.status === 'completed' && r.head_branch === branch);
+  let lastCompleted;
+  let releaseRun;
+  for (const run of runs) {
+    if (run.status !== 'completed' || run.head_branch !== branch) {
+      continue;
+    }
+    if (run.conclusion === 'success') {
+      const { data: { jobs } } = await github.rest.actions.listJobsForWorkflowRunAttempt({
+        owner, repo, run_id: run.id, attempt_number: run.run_attempt, per_page: 100,
+      });
+      if (jobs.some(job => job.name === 'Release deferred' && job.conclusion === 'success')) {
+        continue;
+      }
+      releaseRun = run;
+    }
+    lastCompleted ??= run;
+    if (releaseRun) {
+      break;
+    }
+  }
   // A running release run may be the re-run of a failed one, so it waits rather than fails
-  const failedRun = !releaseRunning && lastCompleted && lastCompleted.conclusion !== 'success'
+  let failedRun = !releaseRunning && lastCompleted && lastCompleted.conclusion !== 'success'
     ? lastCompleted
     : undefined;
+  const resumeTag = RESUME_TITLE.exec(releaseRun?.display_title ?? '')?.[1];
+  if (failedRun && releaseRun && Date.parse(releaseRun.updated_at) > Date.parse(failedRun.updated_at)) {
+    const failedTag = RESUME_TITLE.exec(failedRun.display_title)?.[1]
+      ?? `v${await appVersionAt({ github, owner, repo, ref: failedRun.head_sha })}`;
+    const recoveredTag = resumeTag ?? `v${await appVersionAt({ github, owner, repo, ref: releaseRun.head_sha })}`;
+    if (failedTag === recoveredTag) {
+      failedRun = undefined;
+    }
+  }
 
   const appVersion = await appVersionAt({ github, owner, repo, ref: branch });
   const { data: tags } = await github.rest.git.listMatchingRefs({ owner, repo, ref: `tags/v${appVersion}` });
@@ -45,8 +74,6 @@ module.exports = async function autoRelease({ github, context, core, now, branch
 
   // The first run uses the source commit it was dispatched on. A resume can run from a newer workflow commit,
   // so recover the source and timestamp from the original tag.
-  const releaseRun = runs.find(r => r.head_branch === branch && r.conclusion === 'success');
-  const resumeTag = /^Resume (v[0-9]+\.[0-9]+\.[0-9]+)$/.exec(releaseRun?.display_title ?? '')?.[1];
   const resumedCommit = resumeTag
     ? (await github.rest.repos.getCommit({ owner, repo, ref: resumeTag })).data
     : undefined;
@@ -74,7 +101,9 @@ module.exports = async function autoRelease({ github, context, core, now, branch
   const changes = comparison.commits.filter(c => c.parents.length < 2
     && !c.commit.message.startsWith('chore: bump version to '));
   const hasChanges = changes.length > 0 || comparison.ahead_by > comparison.commits.length;
-  core.info(`Commits on ${branch} since ${releasedCommit}: ${comparison.ahead_by}, excluding version bumps: ${changes.length}`);
+  const commitSummary = `Commits since ${releasedCommit}: ${comparison.ahead_by} total, `
+    + `${comparison.commits.length} inspected, ${changes.length} excluding version bumps and merges among inspected commits.`;
+  core.info(commitSummary);
 
   const fixes = [
     ...await dependabotFixes({ github, owner, repo, releasedAt }),
@@ -126,6 +155,20 @@ module.exports = async function autoRelease({ github, context, core, now, branch
       reason = `publish the GitHub release for ${tag} before releasing again`;
     }
   }
+  if (release) {
+    const releases = await github.paginate(github.rest.repos.listReleases, { owner, repo, per_page: 100 },
+      (response, done) => {
+        const draft = response.data.find(item => item.draft);
+        if (draft) {
+          done();
+        }
+        return draft ? [draft] : [];
+      });
+    if (releases.length > 0) {
+      release = false;
+      reason = `publish the existing GitHub release draft for ${releases[0].tag_name} before releasing again`;
+    }
+  }
   // A release run that started while the alerts were read may already publish these fixes, and one that
   // finished changed the latest release or the pause this decision relied on
   if (release && runState(await releaseRuns({ github, owner, repo, workflowId })) !== runState(runs)) {
@@ -138,7 +181,7 @@ module.exports = async function autoRelease({ github, context, core, now, branch
   await core.summary
     .addHeading('Auto release', 2)
     .addRaw(`Latest release: ${releaseSource}`, true)
-    .addRaw(`Commits since the release, excluding version bumps: ${changes.length}`, true)
+    .addRaw(commitSummary, true)
     .addRaw(`Decision: ${decision}${dryRun ? ' (dry run)' : ''}`, true)
     .addTable([
       ['Source', 'Alert', 'Severity', 'Subject', 'Fixed at'].map(data => ({ data, header: true })),
@@ -218,12 +261,12 @@ async function dependabotFixes({ github, owner, repo, releasedAt }) {
 async function codeScanningFixes({ github, owner, repo, branch, releasedAt }) {
   const fixed = await github.paginate(github.rest.codeScanning.listAlertsForRepo,
     { owner, repo, state: 'fixed', ref: `refs/heads/${branch}`, per_page: 100 });
-  // Scorecard reports repository settings, and a rule without security_severity_level is no vulnerability.
-  // Build Artifacts pushes both the main and latest image tags from main, so a fixed Grype or Trivy alert is a fix in
-  // the images built from main.
+  // Image scans can record a fix after it has already shipped. Count source alerts until scans compare the released
+  // image with main directly. Scorecard reports repository settings rather than vulnerabilities.
   return fixed
     .filter(a => new Date(a.fixed_at) > releasedAt
       && a.tool.name !== 'Scorecard'
+      && !IMAGE_SCANNERS.has(a.tool.name)
       && a.rule.security_severity_level)
     .map(a => ({
       source: a.tool.name,

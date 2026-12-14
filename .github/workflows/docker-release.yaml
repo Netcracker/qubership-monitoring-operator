@@ -32,8 +32,8 @@ on:
 permissions: {}
 
 concurrency:
-  # Tags, images, and release drafts are shared by all release branches.
-  group: monitoring-operator-release
+  # Live releases share tags, images, and drafts across release branches.
+  group: ${{ inputs.dry-run && 'monitoring-operator-release-dry-run' || 'monitoring-operator-release' }}
   cancel-in-progress: false
 
 jobs:
@@ -177,6 +177,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ steps.prepare.outputs.sha }}
+      deferred: ${{ steps.prepare.outputs.deferred }}
     steps:
       - name: Checkout code
         if: ${{ !inputs.dry-run && inputs.resume-tag == '' }}
@@ -201,8 +202,9 @@ jobs:
           fi
           drafts=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" --jq '.[] | select(.draft) | .tag_name')
           if [[ -n "$drafts" ]]; then
-            echo "::error::Publish the existing release draft before creating another one: ${drafts//$'\n'/, }"
-            exit 1
+            echo "::notice::Publish the existing release draft before creating another one: ${drafts//$'\n'/, }"
+            echo "deferred=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           # A version override can create a commit on a release branch.
           bash .github/scripts/set-chart-versions.sh "$CHART_PATH" "$VERSION" "$APP_VERSION"
@@ -219,6 +221,15 @@ jobs:
           git push --atomic origin "${refs[@]}"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
+  release-deferred:
+    # Auto Release ignores attempts that completed this job without starting a release.
+    name: Release deferred
+    needs: [ prepare-chart-and-tag ]
+    if: ${{ needs.prepare-chart-and-tag.outputs.deferred == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo 'The release is deferred until the existing draft is published.'
+
   docker-build:
     permissions:
       contents: read
@@ -229,6 +240,7 @@ jobs:
       matrix:
         component: ${{ fromJson(needs.load-docker-build-components.outputs.component) }}
     needs: [ check-tag, prepare-chart-and-tag, load-docker-build-components ]
+    if: ${{ needs.prepare-chart-and-tag.outputs.deferred != 'true' }}
     steps:
       - name: Checkout the build sources
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
