@@ -10,7 +10,7 @@ Helm values for the [Grafana converter](../../../installation/components/grafana
 
 Use a published checkout of `v0.89.0` or later that matches your installed CRDs once the release is available.
 Until then, use a `main` checkout that contains this example and follow the
-[development image overrides](../../../../README.md#deploying-images-built-from-source).
+[development image overrides](../../../installation/deploy.md#deploying-images-built-from-source).
 Run this command from that checkout to apply a converter values file on top of your other values:
 
 ```bash

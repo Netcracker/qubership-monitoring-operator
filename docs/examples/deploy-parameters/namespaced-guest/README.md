@@ -83,7 +83,8 @@ material CRD or compatibility conflict is handled manually when it arises.
 
 Use a published checkout of `v0.89.0` or later that matches the host CRDs once the release is available. Until then,
 use a `main` checkout that contains this example and follow the
-[development image overrides](../../../../README.md#deploying-images-built-from-source) for both Helm installations.
+[development image overrides](../../../installation/deploy.md#deploying-images-built-from-source)
+for both Helm installations.
 Run both Helm commands from the same checkout.
 
 ```bash

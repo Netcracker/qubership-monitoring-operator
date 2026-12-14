@@ -47,6 +47,28 @@ helm install monitoring-operator charts/monitoring-operator \
   --values custom-values.yaml
 ```
 
+## Deploying images built from source
+
+The chart defaults pin the project images to the chart `appVersion`. On `main`, that is the next release, and its
+images are published when that release is built. To install from a development checkout, set the registry and tag
+to images that match your checkout. The example uses the project's `main` images.
+
+Run the CRD and Helm commands from the same checkout. For a profile that manages CRDs separately, follow its CRD
+procedure and add the image overrides to its Helm command.
+
+```bash
+registry=ghcr.io/netcracker
+tag=main
+kubectl apply --server-side --force-conflicts -f charts/qubership-monitoring-crds/crds/
+helm install monitoring-operator charts/qubership-monitoring-operator \
+  --skip-crds --namespace monitoring --create-namespace \
+  --set "monitoringOperator.image=${registry}/qubership-monitoring-operator:${tag}" \
+  --set "etcdCertsJob.image=${registry}/qubership-etcd-certs-to-secret:${tag}"
+```
+
+To install the integration tests too, add `--set integrationTests.install=true` and
+`--set "integrationTests.image=${registry}/qubership-monitoring-int-tests:${tag}"`.
+
 ## Ingress Configuration
 
 Ingress is enabled by default. You have several options for configuration:

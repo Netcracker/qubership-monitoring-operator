@@ -178,8 +178,9 @@ The Grafana Operator v4-to-v5 upgrade does not preserve every existing configura
 review the [Grafana v5 upgrade limitations](docs/user-guides/grafana-v5-upgrade.md) and confirm that the existing
 `PlatformMonitoring` configuration uses the supported profile.
 
-When upgrading from a release that contains Grafana Operator v4 CRDs, including `v0.88.0`, stage the first v5 upgrade
-without pruning:
+When upgrading from a release that contains Grafana Operator v4 CRDs, including `v0.88.0`, wait for `v0.89.0` or a
+later release to be published. Set both Applications to the same published target tag and stage the upgrade without
+pruning:
 
 1. Disable automated sync and pruning for both the CRD and operator Applications. Wait for any in-progress sync to
    finish before starting the upgrade.
@@ -349,23 +350,9 @@ make run
 
 #### Deploying images built from source
 
-As an alternative to `make run`, you can install the chart with your own images. The chart defaults pin the
-project images to the chart `appVersion`. On `main`, that is the next release, and its images are published only
-when that release is built. Set `registry` and `tag` to the images you built. Run both commands from the same
-development checkout.
-
-```bash
-registry=ghcr.io/netcracker
-tag=main
-kubectl apply --server-side --force-conflicts -f charts/qubership-monitoring-crds/crds/
-helm install monitoring-operator charts/qubership-monitoring-operator \
-  --skip-crds --namespace monitoring --create-namespace \
-  --set "monitoringOperator.image=${registry}/qubership-monitoring-operator:${tag}" \
-  --set "etcdCertsJob.image=${registry}/qubership-etcd-certs-to-secret:${tag}"
-```
-
-To install the integration tests too, add `--set integrationTests.install=true` and
-`--set "integrationTests.image=${registry}/qubership-monitoring-int-tests:${tag}"`.
+As an alternative to `make run`, follow the
+[development image overrides](docs/installation/deploy.md#deploying-images-built-from-source) to install the chart
+with images from your development build.
 
 ### Releasing
 
@@ -379,9 +366,10 @@ Linux AMD64 and ARM64. It then drafts the GitHub release, uploads the assets fro
 that pull request. Both steps must be complete before the next release on the same branch. A dry run builds the
 images with the resolved chart and application versions without publishing them.
 
-For a transient failure, rerun the failed jobs. If the workflow needs a fix after creating the Git tag, run the
-updated workflow from the release branch with `resume-tag` set to that tag. Leave `version` and `appVersion`
-blank. For example, to resume a release from `main`:
+For a transient failure, check the release tag on GitHub before rerunning failed jobs. A failed push step can mean
+that the runner lost the response after GitHub accepted the tag. If the tag exists, start a new workflow run on the
+same release branch with `resume-tag` set to that tag. Leave `version` and `appVersion` blank. If the tag is absent,
+rerun the failed jobs after correcting the cause. For example, to resume a release from `main`:
 
 ```bash
 gh workflow run docker-release.yaml --ref main -f resume-tag=vX.Y.Z -f dry-run=false
@@ -396,6 +384,8 @@ fixed after the latest release or about a month has passed. It counts Dependabot
 dependencies and source code scanning fixes. It decides after the weekly security scan and on Mondays in case the
 scan did not run. Grype and Trivy image alerts are excluded from the early release decision until it can compare
 the released image with the current `main` image.
+GitHub classifies `go.mod` dependencies as runtime, so an otherwise eligible Dependabot fix in the root Go module
+can start an early release even if only tests use that dependency.
 An open draft or an unmerged version bump pull request defers the release. A failed release run on `main` pauses
 automatic releases until a release succeeds, including a successful retry for the same version.
 

@@ -314,7 +314,7 @@ advanced pod settings.
 Apply the values through the normal monitoring chart installation or upgrade process. Use a published checkout of
 `v0.89.0` or later that matches your CRDs once the release is available. Until then, use a `main` checkout that
 contains the VictoriaMetrics MCP templates and follow the
-[development image overrides](../../README.md#deploying-images-built-from-source). The Helm release name is
+[development image overrides](../installation/deploy.md#deploying-images-built-from-source). The Helm release name is
 `monitoring-operator`.
 
 ```bash
