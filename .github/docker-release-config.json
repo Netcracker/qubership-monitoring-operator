@@ -6,6 +6,11 @@
             "context": "."
         },
         {
+            "name": "qubership-etcd-certs-to-secret",
+            "file": "cmd/etcd-certs-to-secret/Dockerfile ",
+            "context": "cmd/etcd-certs-to-secret"
+        },
+        {
             "name": "qubership-monitoring-transfer",
             "file": "docker-transfer/Dockerfile",
             "context": "."
