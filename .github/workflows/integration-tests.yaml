@@ -63,7 +63,7 @@ jobs:
           github.event.pull_request.user.login != 'dependabot[bot]' &&
           github.event.pull_request.user.login != 'renovate[bot]'
         )
-    uses: netcracker/qubership-test-pipelines/.github/workflows/monitoring.yaml@334168a8a4248ef7a0d5bb11adf3d1c5f7382275 # v1.20.2
+    uses: netcracker/qubership-test-pipelines/.github/workflows/monitoring.yaml@8e9e3b0e7bd6911edbe48fc3e27ff74c241381a3 # v1.21.0
     with:
       service_branch: ${{ github.sha }}
       pipeline_branch: '334168a8a4248ef7a0d5bb11adf3d1c5f7382275' # v1.20.2 renovate: depName=Netcracker/qubership-test-pipelines
