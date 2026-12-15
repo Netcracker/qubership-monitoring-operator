@@ -71,9 +71,10 @@ datasource conversion while following the manual migration procedure in this gui
 
 ### Argo CD staged upgrade
 
-When Argo CD manages the CRD and operator charts as separate Applications, wait for `v0.89.0` or a later release to
-be published. Set both Applications to the same published target tag and stage the first Grafana v5 upgrade without
-pruning:
+When Argo CD manages the CRD and operator charts as separate Applications, use the same published `v0.89.0` or later
+tag for both Applications. For `v0.89.0`, apply the
+[release image overrides](../installation/deploy.md#pinning-release-images) in the operator Application. Stage the
+first Grafana v5 upgrade without pruning:
 
 1. Disable automated sync and pruning for both Applications. Wait for any in-progress sync to finish.
 2. Update and manually sync the CRD Application without pruning. This installs the v5 CRDs while retaining the v4

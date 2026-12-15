@@ -178,9 +178,9 @@ The Grafana Operator v4-to-v5 upgrade does not preserve every existing configura
 review the [Grafana v5 upgrade limitations](docs/user-guides/grafana-v5-upgrade.md) and confirm that the existing
 `PlatformMonitoring` configuration uses the supported profile.
 
-When upgrading from a release that contains Grafana Operator v4 CRDs, including `v0.88.0`, wait for `v0.89.0` or a
-later release to be published. Set both Applications to the same published target tag and stage the upgrade without
-pruning:
+When upgrading from a release that contains Grafana Operator v4 CRDs, including `v0.88.0`, use `v0.89.0` or a later
+published release. Set both Applications to the same target tag and stage the upgrade without pruning. For `v0.89.0`,
+apply the [release image overrides](docs/installation/deploy.md#pinning-release-images) in the operator Application.
 
 1. Disable automated sync and pruning for both the CRD and operator Applications. Wait for any in-progress sync to
    finish before starting the upgrade.
@@ -388,6 +388,10 @@ GitHub classifies `go.mod` dependencies as runtime, so an otherwise eligible Dep
 can start an early release even if only tests use that dependency.
 An open draft or an unmerged version bump pull request defers the release. A failed release run on `main` pauses
 automatic releases until a release succeeds, including a successful retry for the same version.
+
+If the chart on `main` still points to the latest published version and there is no successful release run on
+`main`, Auto Release opens the next version bump pull request without publishing. After that PR is merged, the
+normal security and monthly rules determine when the next version is released.
 
 The workflow opens the bump pull request with a GitHub App token, so that the required checks start. Install an App
 with read and write access to contents and pull requests on the repository, then set its client ID in the

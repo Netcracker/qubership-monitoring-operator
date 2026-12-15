@@ -111,13 +111,17 @@ module.exports = async function autoRelease({ github, context, core, now, branch
   const monthElapsed = now.getTime() >= anniversary.getTime() - 3.5 * DAY;
 
   let release = false;
+  let prepareNext = false;
   let reason;
   if (releaseRunning) {
     reason = `a ${workflowId} run is in progress`;
   } else if (failedRun) {
     reason = `${workflowId} run ${failedRun.id} on ${branch} concluded ${failedRun.conclusion}`;
   } else if (tagged) {
-    reason = `v${appVersion} is already released; merge the version bump pull request`;
+    prepareNext = branch === 'main' && !releaseRun && latest.tag_name === `v${appVersion}`;
+    reason = prepareNext
+      ? `v${appVersion} is already published; prepare the next version bump pull request`
+      : `v${appVersion} is already released; merge the version bump pull request`;
   } else if (!hasChanges) {
     reason = `${branch} has no changes since ${releasedCommit}`;
   } else if (fixes.length > 0) {
@@ -148,7 +152,7 @@ module.exports = async function autoRelease({ github, context, core, now, branch
       reason = `publish the GitHub release for ${tag} before releasing again`;
     }
   }
-  if (release) {
+  if (release || prepareNext) {
     const releases = await github.paginate(github.rest.repos.listReleases, { owner, repo, per_page: 100 },
       (response, done) => {
         const draft = response.data.find(item => item.draft);
@@ -159,16 +163,18 @@ module.exports = async function autoRelease({ github, context, core, now, branch
       });
     if (releases.length > 0) {
       release = false;
+      prepareNext = false;
       reason = `publish the existing GitHub release draft for ${releases[0].tag_name} before releasing again`;
     }
   }
   // A release run that started while the alerts were read may already publish these fixes, and one that
   // finished changed the latest release or the pause this decision relied on
-  if (release && runState(await releaseRuns({ github, owner, repo, workflowId })) !== runState(runs)) {
+  if ((release || prepareNext) && runState(await releaseRuns({ github, owner, repo, workflowId })) !== runState(runs)) {
     release = false;
+    prepareNext = false;
     reason = `${workflowId} runs changed while deciding`;
   }
-  const decision = `${release ? 'release' : 'skip'}: ${reason}`;
+  const decision = `${release ? 'release' : prepareNext ? 'prepare' : 'skip'}: ${reason}`;
   core.info(`Decision: ${decision}`);
 
   await core.summary
@@ -189,9 +195,13 @@ module.exports = async function autoRelease({ github, context, core, now, branch
       + `${workflowId} once the cause is fixed; automatic releases resume after a ${workflowId} run on ${branch} `
       + 'succeeds.');
   }
-  if (release && !dryRun) {
+  if ((release || prepareNext) && !dryRun) {
+    const inputs = { 'dry-run': 'false' };
+    if (prepareNext) {
+      inputs['prepare-next'] = 'true';
+    }
     await github.rest.actions.createWorkflowDispatch({
-      owner, repo, workflow_id: workflowId, ref: branch, inputs: { 'dry-run': 'false' },
+      owner, repo, workflow_id: workflowId, ref: branch, inputs,
     });
     core.info(`Started ${workflowId} on ${branch}`);
   }
@@ -246,7 +256,8 @@ async function appVersionAt({ github, owner, repo, ref }) {
 async function releaseRuns({ github, owner, repo, workflowId }) {
   const runs = await github.paginate(github.rest.actions.listWorkflowRuns,
     { owner, repo, workflow_id: workflowId, per_page: 100 });
-  return runs.filter(r => !r.display_title.endsWith(' (dry run)'));
+  return runs.filter(r => !r.display_title.endsWith(' (dry run)')
+    && (r.display_title !== 'Prepare next release' || r.status !== 'completed'));
 }
 
 const runState = runs => JSON.stringify(runs.map(r => [r.id, r.run_attempt, r.status, r.conclusion, r.updated_at]));

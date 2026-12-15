@@ -267,6 +267,34 @@ test('skips when the current appVersion already has a Git tag', async () => {
   assert.deepEqual(dispatches, []);
 });
 
+for (const dryRun of [false, true]) {
+  test(`prepares the next version after a legacy published release (dry run: ${dryRun})`, async () => {
+    const { decision, dispatches, failures } = await decide({
+      tags: ['refs/tags/v0.89.0'],
+      versions: { main: '0.89.0' },
+      runs: [{ ...publishedRun, display_title: 'Prepare next release', conclusion: 'failure' }],
+      dryRun,
+    });
+    assert.equal(decision.release, false);
+    assert.match(decision.reason, /prepare the next version bump pull request/);
+    assert.deepEqual(failures, []);
+    assert.equal(dispatches.length, dryRun ? 0 : 1);
+    if (!dryRun) {
+      assert.deepEqual(dispatches[0].inputs, { 'dry-run': 'false', 'prepare-next': 'true' });
+    }
+  });
+}
+
+test('does not prepare another version when the current tag came from a successful main release', async () => {
+  const { decision, dispatches } = await decide({
+    tags: ['refs/tags/v0.89.0'],
+    versions: { main: '0.89.0' },
+    runs: [publishedRun],
+  });
+  assert.match(decision.reason, /merge the version bump pull request/);
+  assert.deepEqual(dispatches, []);
+});
+
 for (const [label, releaseByTag] of [['still a draft', { draft: true }], ['unavailable', null]]) {
   test(`skips when the previous GitHub Release is ${label}`, async () => {
     const { decision, dispatches } = await decide({
@@ -307,6 +335,16 @@ test('does not release early when an image scan records a fix after the release'
   const { decision, dispatches } = await decide({
     codeScanningFixed: ['Grype', 'Trivy'].map(name => ({ ...sourceFix, tool: { name } })),
   });
+  assert.equal(decision.release, false);
+  assert.deepEqual(decision.fixes, []);
+  assert.deepEqual(dispatches, []);
+});
+
+test('does not release early for a fixed Scorecard alert with a severity', async () => {
+  const scorecardFix = { ...sourceFix, tool: { name: 'Scorecard' }, rule: {
+    id: 'Branch-Protection', security_severity_level: 'high',
+  } };
+  const { decision, dispatches } = await decide({ codeScanningFixed: [scorecardFix] });
   assert.equal(decision.release, false);
   assert.deepEqual(decision.fixes, []);
   assert.deepEqual(dispatches, []);

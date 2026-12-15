@@ -27,11 +27,10 @@ plus shared exporter configuration.
 3. **Pack-two** – provision a DEV-focused monitoring bundle (dedicated VMSingle/VMAgent/VMAlert, Grafana objects, and
 ingress) that reuses the exporters from pack-one via label selectors.
 
-Once published, check out `v0.89.0` or later from
-[GitHub Releases](https://github.com/Netcracker/qubership-monitoring-operator/releases). For development before that
-release, use a `main` checkout that contains this example and follow the
-[development image overrides](../../../installation/deploy.md#deploying-images-built-from-source)
-for the Helm installations.
+Check out `v0.89.0` or later from
+[GitHub Releases](https://github.com/Netcracker/qubership-monitoring-operator/releases).
+To use the published images with `v0.89.0`, apply the
+[release image overrides](../../../installation/deploy.md#pinning-release-images) after the baseline values.
 Run the steps in order from the same checkout with `kubectl` and `helm` configured for your target cluster.
 
 > **Namespaces used**

@@ -1,8 +1,8 @@
 ---
 name: Monitoring Operator Release
-# auto-release.cjs recognizes dry runs by the " (dry run)" suffix
+# auto-release.cjs uses the run title to identify dry runs and version preparation runs.
 run-name: >-
-  ${{ inputs.resume-tag != '' && format('Resume {0}', inputs.resume-tag) || format('Release {0}', inputs.appVersion || 'from Chart.yaml') }}${{ inputs.dry-run && ' (dry run)' || '' }}
+  ${{ inputs.prepare-next && 'Prepare next release' || inputs.resume-tag != '' && format('Resume {0}', inputs.resume-tag) || format('Release {0}', inputs.appVersion || 'from Chart.yaml') }}${{ inputs.dry-run && ' (dry run)' || '' }}
 
 on:
   workflow_dispatch:
@@ -24,6 +24,10 @@ on:
         description: "Dry run: build without pushing commits, tags, images, or releases"
         required: false
         default: true
+      prepare-next:
+        type: boolean
+        description: "Open the next version bump PR for an already published release on main"
+        default: false
       path-to-chart:
         description: "Path to chart"
         required: true
@@ -63,6 +67,8 @@ jobs:
           CHART_PATH: ${{ inputs.path-to-chart }}
           DRY_RUN: ${{ inputs.dry-run }}
           RESUME_TAG: ${{ inputs.resume-tag }}
+          PREPARE_NEXT: ${{ inputs.prepare-next }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [[ "$GITHUB_REF_TYPE" != branch || ! "$GITHUB_REF_NAME" =~ ^(main|release/.+)$ ]]; then
             echo "::error::Release from main or a release/** branch."
@@ -100,6 +106,17 @@ jobs:
             echo "::error::main and resumed tags must already contain the release chart and image versions."
             exit 1
           fi
+          if [[ "$PREPARE_NEXT" == true ]]; then
+            if [[ "$GITHUB_REF_NAME" != main || "$DRY_RUN" == true || -n "$RESUME_TAG" ]]; then
+              echo '::error::Prepare the next version on main with dry-run disabled and resume-tag blank.'
+              exit 1
+            fi
+            latest=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)
+            if [[ "$latest" != "v${APP_VERSION}" ]]; then
+              echo "::error::v${APP_VERSION} must be the latest published release before preparing the next version."
+              exit 1
+            fi
+          fi
           if [[ -n "$RESUME_TAG" && "$DRY_RUN" != true ]]; then
             branch_app_version=$(sed -n -E 's/^appVersion:[[:space:]]*//p' "$CHART_PATH")
             if [[ "$branch_app_version" != "$APP_VERSION" ]]; then
@@ -127,6 +144,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   load-docker-build-components:
+    if: ${{ !inputs.prepare-next }}
     needs: [ check-tag ]
     runs-on: ubuntu-latest
     permissions:
@@ -411,7 +429,14 @@ jobs:
               starter)
                 # GitHub can leave an empty starter asset after a failed upload.
                 asset_id=$(jq -er '.id' <<< "$asset")
-                gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}"
+                if ! gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}"; then
+                  if [[ "$attempt" == 3 ]]; then
+                    echo "::error::Could not remove the incomplete dist.zip for ${TAG}. Resume the release to retry."
+                    exit 1
+                  fi
+                  sleep "$attempt"
+                  continue
+                fi
                 ;;
               '')
                 ;;
@@ -438,6 +463,7 @@ jobs:
   bump-version-pr:
     name: Open the version bump pull request
     needs: [ check-tag, upload-assets ]
+    if: ${{ !cancelled() && needs.check-tag.result == 'success' && (inputs.prepare-next || needs.upload-assets.result == 'success') }}
     permissions:
       contents: write
       pull-requests: write
@@ -499,7 +525,7 @@ jobs:
           previous=${previous%%$'\t'*}
           git push --force-with-lease="${remote_ref}:${previous}" origin "HEAD:${remote_ref}"
           gh pr create --repo "$REPO" --base "$REF_NAME" --head "$branch" --title "$title" --body "$(cat <<EOF
-          Release v${APP_VERSION} is tagged, its images are published, and its GitHub release has the assets.
+          Prepare the next release after v${APP_VERSION}.
 
           This pull request moves \`${REF_NAME}\` to the next versions:
 
