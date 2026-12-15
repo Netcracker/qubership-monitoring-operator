@@ -53,6 +53,7 @@ async function decide({
   openDrafts = [],
   releaseByTag = { draft: false },
   commitsByTag = {},
+  annotatedTags = {},
   versions = { main: '0.89.1', [releasedSha]: '0.89.0' },
   dryRun = false,
 } = {}) {
@@ -86,7 +87,22 @@ async function decide({
       dependabot: {
         listAlertsForRepo: async ({ state }) => ({ data: state === 'fixed' ? dependabotFixed : dependabotOpen }),
       },
-      git: { listMatchingRefs: async () => ({ data: tags.map(ref => ({ ref })) }) },
+      git: {
+        listMatchingRefs: async () => ({ data: tags.map(ref => ({ ref })) }),
+        getRef: async ({ ref }) => {
+          const tag = ref.slice('tags/'.length);
+          assert.ok(commitsByTag[tag], `Unexpected release ref ${ref}`);
+          const object = annotatedTags[tag]
+            ? { type: 'tag', sha: annotatedTags[tag].sha }
+            : { type: 'commit', sha: commitsByTag[tag].sha };
+          return { data: { object } };
+        },
+        getTag: async ({ tag_sha }) => {
+          const tag = Object.values(annotatedTags).find(item => item.sha === tag_sha);
+          assert.ok(tag, `Unexpected tag object ${tag_sha}`);
+          return { data: tag };
+        },
+      },
       repos: {
         getContent: async ({ ref }) => {
           assert.ok(versions[ref], `Unexpected chart ref ${ref}`);
@@ -351,30 +367,70 @@ test('reports the total and the inspected count when the comparison is truncated
   assert.ok(summaryLines.some(line => line.includes('352 total, 250 inspected, 250 excluding version bumps')));
 });
 
-test('a resumed release uses the tagged commit and the original release date', async () => {
-  const resumeSha = '7be2c4d33c286908f8828bc9341bfd99e6fd2b4f';
-  const resumeRun = {
-    ...publishedRun,
-    id: 43,
-    head_sha: resumeSha,
-    display_title: 'Resume v0.89.0',
-    created_at: '2024-02-14T12:00:00Z',
-    updated_at: '2024-02-14T12:15:00Z',
-  };
-  const options = {
-    runs: [resumeRun, { ...publishedRun, conclusion: 'failure' }],
-    commitsByTag: { 'v0.89.0': { sha: releasedSha, commit: { committer: { date: '2024-01-20T12:00:00Z' } } } },
-    versions: { main: '0.89.1', [releasedSha]: '0.89.0', [resumeSha]: '0.89.0' },
-    dryRun: true,
-  };
+const resumeSha = '7be2c4d33c286908f8828bc9341bfd99e6fd2b4f';
+const resumeRun = {
+  ...publishedRun,
+  id: 43,
+  head_sha: resumeSha,
+  display_title: 'Resume v0.89.0',
+  created_at: '2024-02-14T12:00:00Z',
+  updated_at: '2024-02-14T12:15:00Z',
+};
+const resumeOptions = {
+  commitsByTag: { 'v0.89.0': { sha: releasedSha, commit: { committer: { date: '2024-01-20T12:00:00Z' } } } },
+  versions: { main: '0.89.1', [releasedSha]: '0.89.0', [resumeSha]: '0.89.0' },
+  dryRun: true,
+};
 
-  const early = await decide({ ...options, now: new Date('2024-02-19T06:00:00Z') });
-  assert.deepEqual(early.comparisons, [`${releasedSha}...main`]);
-  assert.equal(early.decision.release, false);
-  assert.equal(early.decision.reason, 'no security fixes, next monthly release is due around 2024-02-29');
+const deferredRun = { ...publishedRun, id: 41, created_at: '2024-01-22T12:00:00Z' };
+const originalRun = { ...publishedRun, conclusion: 'failure' };
 
-  const due = await decide({ ...options, now: new Date('2024-02-26T06:00:00Z') });
-  assert.deepEqual(due.comparisons, [`${releasedSha}...main`]);
-  assert.equal(due.decision.release, true);
-  assert.equal(due.decision.reason, 'a month has passed since the latest release');
+for (const [label, annotatedTags, earlierAttempts] of [
+  ['an annotated tag', { 'v0.89.0': {
+    sha: '071a8dca5dc01055ce6e08a75539a38ea7f631e5',
+    message: 'Release run: 42\n\nRelease started at: 2024-01-31T12:00:00Z\n',
+    object: { sha: releasedSha },
+  } }, [{ ...originalRun, id: 40, created_at: '2024-01-21T12:00:00Z' }]],
+  ['a legacy tag', {}, []],
+]) {
+  test(`a resumed release uses the tagging run date for ${label} after an earlier deferral`, async () => {
+    const options = {
+      ...resumeOptions,
+      runs: [resumeRun, originalRun, deferredRun, ...earlierAttempts],
+      deferredRunIds: [41],
+      annotatedTags,
+    };
+
+    const early = await decide({ ...options, now: new Date('2024-02-19T06:00:00Z') });
+    assert.deepEqual(early.comparisons, [`${releasedSha}...main`]);
+    assert.equal(early.decision.release, false);
+    assert.equal(early.decision.reason, 'no security fixes, next monthly release is due around 2024-02-29');
+
+    const due = await decide({ ...options, now: new Date('2024-02-26T06:00:00Z') });
+    assert.deepEqual(due.comparisons, [`${releasedSha}...main`]);
+    assert.equal(due.decision.release, true);
+    assert.equal(due.decision.reason, 'a month has passed since the latest release');
+  });
+}
+
+test('a resumed legacy release uses the tagged commit date when the original run is missing', async () => {
+  const { decision, comparisons } = await decide({
+    ...resumeOptions,
+    runs: [resumeRun],
+    now: new Date('2024-02-19T06:00:00Z'),
+  });
+  assert.deepEqual(comparisons, [`${releasedSha}...main`]);
+  assert.equal(decision.release, true);
+  assert.equal(decision.reason, 'a month has passed since the latest release');
+});
+
+test('an active dry run does not block dispatching a due live release', async () => {
+  const { decision, dispatches } = await decide({
+    now: new Date('2024-02-26T06:00:00Z'),
+    runs: [{ ...publishedRun, status: 'in_progress', conclusion: null, display_title: 'Release 0.89.1 (dry run)' }],
+  });
+  assert.equal(decision.release, true);
+  assert.equal(decision.reason, 'a month has passed since the latest release');
+  assert.equal(dispatches.length, 1);
+  assert.deepEqual(dispatches[0].inputs, { 'dry-run': 'false' });
 });

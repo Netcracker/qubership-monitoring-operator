@@ -15,9 +15,9 @@ const IMAGE_SCANNERS = new Set(['Grype', 'Trivy']);
  * release workflow publish nothing, so they do not count as runs. Nothing is released while the tag of the branch's
  * Chart.yaml appVersion exists, because the version bump pull request of the latest release is not merged yet.
  *
- * A failed release pauses automation until a release succeeds or a later attempt recovers the same version. A run
- * deferred before publishing because another draft exists does not count as a release attempt. The runs of the
- * release workflow are read again right before dispatch, and any change since the first read skips the release.
+ * A failed release pauses automation until a release succeeds or a later attempt recovers the same version. Runs
+ * deferred before publishing, including duplicate requests for a complete release, do not count as releases.
+ * The runs are read again right before dispatch, and any change since the first read skips the release.
  *
  * @param {object} args
  * @param {object} args.github the Octokit client of actions/github-script
@@ -41,10 +41,7 @@ module.exports = async function autoRelease({ github, context, core, now, branch
       continue;
     }
     if (run.conclusion === 'success') {
-      const { data: { jobs } } = await github.rest.actions.listJobsForWorkflowRunAttempt({
-        owner, repo, run_id: run.id, attempt_number: run.run_attempt, per_page: 100,
-      });
-      if (jobs.some(job => job.name === 'Release deferred' && job.conclusion === 'success')) {
+      if (await isDeferredRun(github, owner, repo, run)) {
         continue;
       }
       releaseRun = run;
@@ -77,12 +74,8 @@ module.exports = async function autoRelease({ github, context, core, now, branch
   const resumedCommit = resumeTag
     ? (await github.rest.repos.getCommit({ owner, repo, ref: resumeTag })).data
     : undefined;
-  const originalRun = resumedCommit
-    ? runs.filter(r => r.head_branch === branch && r.head_sha === resumedCommit.sha
-      && !r.display_title.startsWith('Resume ')).at(-1)
-    : undefined;
   const latest = releaseRun ? undefined : (await github.rest.repos.getLatestRelease({ owner, repo })).data;
-  const releaseDate = resumedCommit ? originalRun?.created_at ?? resumedCommit.commit.committer.date
+  const releaseDate = resumedCommit ? await resumedReleaseDate({ github, owner, repo, branch, resumeTag, resumedCommit, runs })
     : releaseRun ? releaseRun.created_at : latest.published_at;
   const releasedAt = new Date(releaseDate);
   const releasedCommit = resumedCommit?.sha ?? releaseRun?.head_sha ?? latest.tag_name;
@@ -206,6 +199,36 @@ module.exports = async function autoRelease({ github, context, core, now, branch
 };
 
 const CHART = 'charts/qubership-monitoring-operator/Chart.yaml';
+
+async function isDeferredRun(github, owner, repo, run) {
+  const { data: { jobs } } = await github.rest.actions.listJobsForWorkflowRunAttempt({
+    owner, repo, run_id: run.id, attempt_number: run.run_attempt, per_page: 100,
+  });
+  return jobs.some(job => job.name === 'Release deferred' && job.conclusion === 'success');
+}
+
+async function resumedReleaseDate({ github, owner, repo, branch, resumeTag, resumedCommit, runs }) {
+  const { data: { object } } = await github.rest.git.getRef({ owner, repo, ref: `tags/${resumeTag}` });
+  if (object.type === 'tag') {
+    const { data: tag } = await github.rest.git.getTag({ owner, repo, tag_sha: object.sha });
+    const date = /^Release started at: (\S+)$/m.exec(tag.message)?.[1];
+    if (tag.object.sha === resumedCommit.sha && date && Number.isFinite(Date.parse(date))) {
+      return date;
+    }
+  }
+
+  // Legacy tags have no run metadata. A unique attempt can supply the date after excluding deferrals.
+  const candidates = [];
+  for (const run of runs) {
+    if (run.head_branch !== branch || run.head_sha !== resumedCommit.sha || RESUME_TITLE.test(run.display_title)) {
+      continue;
+    }
+    if (run.conclusion !== 'success' || !await isDeferredRun(github, owner, repo, run)) {
+      candidates.push(run);
+    }
+  }
+  return candidates.length === 1 ? candidates[0].created_at : resumedCommit.commit.committer.date;
+}
 
 async function appVersionAt({ github, owner, repo, ref }) {
   const { data: chart } = await github.rest.repos.getContent({ owner, repo, path: CHART, ref });

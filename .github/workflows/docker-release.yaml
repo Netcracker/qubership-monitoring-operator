@@ -100,17 +100,6 @@ jobs:
             echo "::error::main and resumed tags must already contain the release chart and image versions."
             exit 1
           fi
-          if [[ "$DRY_RUN" != true && -z "$RESUME_TAG" ]]; then
-            if git ls-remote --exit-code --refs origin "refs/tags/v${APP_VERSION}"; then
-              echo "::error::Tag v${APP_VERSION} already exists. Use resume-tag to resume this release."
-              exit 1
-            else
-              result=$?
-              if [[ "$result" -ne 2 ]]; then
-                exit "$result"
-              fi
-            fi
-          fi
           if [[ -n "$RESUME_TAG" && "$DRY_RUN" != true ]]; then
             branch_app_version=$(sed -n -E 's/^appVersion:[[:space:]]*//p' "$CHART_PATH")
             if [[ "$branch_app_version" != "$APP_VERSION" ]]; then
@@ -173,7 +162,9 @@ jobs:
 
   prepare-chart-and-tag:
     permissions:
+      actions: read
       contents: write
+      pull-requests: read
     needs: [ check-tag, load-docker-build-components ]
     runs-on: ubuntu-latest
     outputs:
@@ -201,6 +192,30 @@ jobs:
             echo "sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          tag="v${APP_VERSION}"
+          if git ls-remote --exit-code --refs origin "refs/tags/${tag}"; then
+            releases=$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases")
+            if jq -e --arg tag "$tag" 'any(.[][]; .tag_name == $tag and
+              any(.assets[]; .name == "dist.zip" and .state == "uploaded" and .size > 0))' <<< "$releases" >/dev/null; then
+              patch=${APP_VERSION##*.}
+              next_version="${APP_VERSION%.*}.$((10#$patch + 1))"
+              bump_branch="chore/bump-version-${GITHUB_REF_NAME}/${next_version}"
+              bumped=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$bump_branch" --base "$GITHUB_REF_NAME" \
+                --state all --json state --jq 'any(.[]; .state == "OPEN" or .state == "MERGED")')
+              if [[ "$bumped" == true ]]; then
+                echo "::notice::${tag} already has its release archive and version bump pull request."
+                echo "deferred=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            fi
+            echo "::error::Tag ${tag} already exists. Use resume-tag to resume this release."
+            exit 1
+          else
+            result=$?
+            if [[ "$result" -ne 2 ]]; then
+              exit "$result"
+            fi
+          fi
           drafts=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" --jq '.[] | select(.draft) | .tag_name')
           if [[ -n "$drafts" ]]; then
             echo "::notice::Publish the existing release draft before creating another one: ${drafts//$'\n'/, }"
@@ -212,12 +227,13 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add "$CHART_PATH" "$(dirname "$CHART_PATH")/templates/_images.tpl"
-          refs=("refs/tags/v${APP_VERSION}")
+          refs=("refs/tags/${tag}")
           if ! git diff --staged --quiet; then
             git commit -m "chore: bump version to ${APP_VERSION}"
             refs+=("HEAD:refs/heads/${GITHUB_REF_NAME}")
           fi
-          git tag "v${APP_VERSION}"
+          release_created_at=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" --jq .created_at)
+          git tag -a "$tag" -m "Release run: ${GITHUB_RUN_ID}" -m "Release started at: ${release_created_at}"
           git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           git push --atomic origin "${refs[@]}"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -229,7 +245,7 @@ jobs:
     if: ${{ needs.prepare-chart-and-tag.outputs.deferred == 'true' }}
     runs-on: ubuntu-latest
     steps:
-      - run: echo 'The release is deferred until the existing draft is published.'
+      - run: echo 'This run did not publish release artifacts.'
 
   docker-build:
     permissions:
@@ -378,7 +394,14 @@ jobs:
           archive_dir=$(mktemp -d "$RUNNER_TEMP/release-assets.XXXXXX")
           archive="$archive_dir/dist.zip"
           for attempt in 1 2 3; do
-            assets=$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets")
+            if ! assets=$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets"); then
+              if [[ "$attempt" == 3 ]]; then
+                echo "::error::Could not list the assets for ${TAG}. Resume the release to retry."
+                exit 1
+              fi
+              sleep "$attempt"
+              continue
+            fi
             asset=$(jq -c '[.[][] | select(.name == "dist.zip")][0]' <<< "$assets")
             case "$(jq -r '.state // empty' <<< "$asset")" in
               uploaded)
