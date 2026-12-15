@@ -190,10 +190,9 @@ module.exports = async function autoRelease({ github, context, core, now, branch
 
   if (failedRun) {
     core.setFailed(`Automatic releases are paused: ${workflowId} run ${failedRun.id} on ${branch} concluded `
-      + `${failedRun.conclusion} (${failedRun.html_url}). Depending on where it stopped, a new run fails at the same `
-      + 'step or publishes the same commits again under the next version. Re-run its failed jobs, or start '
-      + `${workflowId} once the cause is fixed; automatic releases resume after a ${workflowId} run on ${branch} `
-      + 'succeeds.');
+      + `${failedRun.conclusion} (${failedRun.html_url}). Check whether the release tag exists on GitHub. `
+      + `If it exists, run ${workflowId} on ${branch} with resume-tag set to that tag and dry-run=false. `
+      + 'If the tag is absent, rerun the failed jobs after correcting the cause.');
   }
   if ((release || prepareNext) && !dryRun) {
     const inputs = { 'dry-run': 'false' };

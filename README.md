@@ -215,6 +215,10 @@ Cluster RBAC cleanup runs afterward. Do not remove finalizers manually during or
 
 **Install from source:**
 
+When installing from the published `v0.89.0` tag, save the
+[release image overrides](docs/installation/deploy.md#pinning-release-images) as `release-images.yaml` and add
+`--values release-images.yaml` to the Helm command below. This pins the project images to `0.89.0`.
+
 ```bash
 # Install the operator from the same checkout as the CRDs
 # This will automatically create a PlatformMonitoring resource with default configuration

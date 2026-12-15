@@ -207,6 +207,18 @@ test('counts a fixed Code Scanning alert in a dry run without dispatching', asyn
   assert.deepEqual(dispatches, []);
 });
 
+for (const [when, alertFixedAt] of [
+  ['before the previous release', '2024-01-30T12:00:00Z'],
+  ['at the previous release publication time', latestRelease.published_at],
+]) {
+  test(`does not release early for a CodeQL alert fixed ${when}`, async () => {
+    const { decision, dispatches } = await decide({ codeScanningFixed: [{ ...sourceFix, fixed_at: alertFixedAt }] });
+    assert.equal(decision.release, false);
+    assert.deepEqual(decision.fixes, []);
+    assert.deepEqual(dispatches, []);
+  });
+}
+
 test('skips an advisory that remains open for the same package in a shipped manifest', async () => {
   const openAlert = { ...runtimeFix, number: 3, fixed_at: null };
   const { decision, dispatches } = await decide({ dependabotFixed: [runtimeFix], dependabotOpen: [openAlert] });
