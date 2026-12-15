@@ -122,9 +122,13 @@ before applying the CRDs.
 
 **Install from source:**
 
+Choose a published tag from [GitHub Releases](https://github.com/Netcracker/qubership-monitoring-operator/releases)
+and use it for both charts. To deploy a development checkout, see
+[Deploying images built from source](#deploying-images-built-from-source) for the image overrides.
+
 ```bash
-# Clone the repository
-git clone https://github.com/Netcracker/qubership-monitoring-operator.git
+# Replace vX.Y.Z with the published release tag
+git clone --branch vX.Y.Z https://github.com/Netcracker/qubership-monitoring-operator.git
 
 cd qubership-monitoring-operator
 
@@ -136,14 +140,17 @@ kubectl apply --server-side --force-conflicts -f charts/qubership-monitoring-crd
 Ordinary `helm upgrade` does not upgrade CRDs. Alternatively, an Argo CD Application pointed to the CRD Helm chart
 can apply the complete CRD set. Before transferring existing Helm-managed CRDs to Argo CD, run the one-time
 `kubectl apply --server-side --force-conflicts` command above so Argo CD does not encounter field-ownership conflicts.
-Example application's spec:
+Choose a tag from [GitHub Releases](https://github.com/Netcracker/qubership-monitoring-operator/releases).
+Replace `vX.Y.Z` in both Applications' `source.targetRevision` fields with that tag.
+
+Example CRD Application spec:
 
 ```yaml
 project: default
 source:
   repoURL: https://github.com/Netcracker/qubership-monitoring-operator
   path: charts/qubership-monitoring-crds
-  targetRevision: main # Use the same release branch or tag as the operator Application
+  targetRevision: refs/tags/vX.Y.Z
 destination:
   server: https://kubernetes.default.svc
   namespace: monitoring
@@ -171,14 +178,15 @@ The Grafana Operator v4-to-v5 upgrade does not preserve every existing configura
 review the [Grafana v5 upgrade limitations](docs/user-guides/grafana-v5-upgrade.md) and confirm that the existing
 `PlatformMonitoring` configuration uses the supported profile.
 
-When upgrading from a release that contains Grafana Operator v4 CRDs, including `v0.88.0`, stage the first v5 upgrade
-without pruning:
+When upgrading from a release that contains Grafana Operator v4 CRDs, including `v0.88.0`, use `v0.89.0` or a later
+published release. Set both Applications to the same target tag and stage the upgrade without pruning. For `v0.89.0`,
+apply the [release image overrides](docs/installation/deploy.md#pinning-release-images) in the operator Application.
 
 1. Disable automated sync and pruning for both the CRD and operator Applications. Wait for any in-progress sync to
    finish before starting the upgrade.
 2. Update and manually sync the CRD Application without pruning. This installs the v5 CRDs while retaining the v4
    Grafana and GrafanaDataSource CRDs needed as migration inputs.
-3. Set `source.helm.skipCrds: true` on the operator Application, update it to the same target revision, and manually sync
+3. Set `source.helm.skipCrds: true` on the operator Application, update it to the same release tag, and manually sync
    it without pruning.
 4. Wait for `PlatformMonitoring` to report `Successful=True`, the v5 Grafana resource to become ready, and every v5
    GrafanaDatasource to report successful synchronization. Verify any datasource UID that must remain stable.
@@ -208,11 +216,7 @@ Cluster RBAC cleanup runs afterward. Do not remove finalizers manually during or
 **Install from source:**
 
 ```bash
-# Clone the repository
-git clone https://github.com/Netcracker/qubership-monitoring-operator.git
-cd qubership-monitoring-operator
-
-# Install the operator from local charts
+# Install the operator from the same checkout as the CRDs
 # This will automatically create a PlatformMonitoring resource with default configuration
 helm install monitoring-operator charts/qubership-monitoring-operator \
   --skip-crds \
@@ -343,6 +347,58 @@ make test
 # Run locally
 make run
 ```
+
+#### Deploying images built from source
+
+As an alternative to `make run`, follow the
+[development image overrides](docs/installation/deploy.md#deploying-images-built-from-source) to install the chart
+with images from your development build.
+
+### Releasing
+
+The `Monitoring Operator Release` workflow (`.github/workflows/docker-release.yaml`) releases `main` or a
+`release/**` branch. Blank `version` and `appVersion` inputs default to the `Chart.yaml` values, so on `main` it
+releases the `appVersion` that `main` already carries. Explicit versions are for `release/**` branches only: `main`
+changes its versions through pull requests. The workflow tags `v<appVersion>` and publishes the operator,
+integration tests, etcd certificate helper, and monitoring transfer images with the exact `appVersion` tag for
+Linux AMD64 and ARM64. It then drafts the GitHub release, uploads the assets from the tagged commit, and opens a
+`chore: bump version to <next patch>` pull request against the released branch. Publish the draft before merging
+that pull request. Both steps must be complete before the next release on the same branch. A dry run builds the
+images with the resolved chart and application versions without publishing them.
+
+For a transient failure, check the release tag on GitHub before rerunning failed jobs. A failed push step can mean
+that the runner lost the response after GitHub accepted the tag. If the tag exists, start a new workflow run on the
+same release branch with `resume-tag` set to that tag. Leave `version` and `appVersion` blank. If the tag is absent,
+rerun the failed jobs after correcting the cause. For example, to resume a release from `main`:
+
+```bash
+gh workflow run docker-release.yaml --ref main -f resume-tag=vX.Y.Z -f dry-run=false
+```
+
+Replace `vX.Y.Z` with the partial release's tag. The workflow uses the tagged source and publishes the missing
+artifacts while keeping the existing tag and image aliases. A live resume accepts the branch's current release
+or the preceding patch after a version bump, while the tag for the new version is still absent.
+
+The `Auto Release` workflow starts a release when `main` has unreleased changes and either a security alert was
+fixed after the latest release or about a month has passed. It counts Dependabot fixes for shipped runtime
+dependencies and source code scanning fixes. It decides after the weekly security scan and on Mondays in case the
+scan did not run. Grype and Trivy image alerts are excluded from the early release decision until it can compare
+the released image with the current `main` image.
+GitHub classifies `go.mod` dependencies as runtime, so an otherwise eligible Dependabot fix in the root Go module
+can start an early release even if only tests use that dependency.
+An open draft or an unmerged version bump pull request defers the release. A failed release run on `main` pauses
+automatic releases until a release succeeds, including a successful retry for the same version.
+
+If the chart on `main` still points to the latest published version and there is no successful release run on
+`main`, Auto Release opens the next version bump pull request without publishing. After that PR is merged, the
+normal security and monthly rules determine when the next version is released.
+
+The workflow opens the bump pull request with a GitHub App token, so that the required checks start. Install an App
+with read and write access to contents and pull requests on the repository, then set its client ID in the
+`GH_BUMP_VERSION_APP_CLIENT_ID` variable and its private key in the `GH_BUMP_VERSION_APP_KEY` secret. Without the
+App, the workflow falls back to `GITHUB_TOKEN`. That needs **Allow GitHub Actions to create and approve pull
+requests** under Settings > Actions > General. A maintainer can select **Approve workflows to run** on the pull
+request to start its checks.
 
 ## License
 

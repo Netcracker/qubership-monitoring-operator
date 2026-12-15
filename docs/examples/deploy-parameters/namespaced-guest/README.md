@@ -81,6 +81,10 @@ material CRD or compatibility conflict is handled manually when it arises.
 
 ## Install
 
+Use a published checkout of `v0.89.0` or later that matches the host CRDs. For `v0.89.0`, apply the
+[release image overrides](../../../installation/deploy.md#pinning-release-images) for both Helm installations.
+Run both Helm commands from the same checkout.
+
 ```bash
 kubectl create namespace monitoring-test
 

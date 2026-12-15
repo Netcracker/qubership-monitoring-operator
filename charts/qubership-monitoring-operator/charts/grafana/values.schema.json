@@ -725,7 +725,7 @@
                 },
                 "initContainerImage": {
                     "type": "string",
-                    "description": "A docker image to use for grafana-plugins-init container.\nDefault: ghcr.io/netcracker/qubership-grafana-plugins-init:main"
+                    "description": "A docker image to use for grafana-plugins-init container.\nDefault: ghcr.io/netcracker/qubership-grafana-plugins-init with the release tag pinned in the chart."
                 },
                 "labels": {
                     "type": "object",

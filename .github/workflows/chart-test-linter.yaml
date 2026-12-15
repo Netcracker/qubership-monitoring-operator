@@ -144,6 +144,11 @@ jobs:
       - name: Test security hardening
         run: make test-hardening
 
+      - name: Test the default project image versions
+        run: |
+          helm version --short
+          go test ./charts/qubership-monitoring-operator -run '^TestDefaultProjectImagesUseAppVersion$' -count=1
+
       - name: Copy examples for ct in /charts/qubership-monitoring-operator/ci/
         run: |
             mkdir -p charts/qubership-monitoring-operator/ci

@@ -19,18 +19,38 @@ for scraping the Kubernetes/OpenShift infrastructure.
 
 ## Quick Start
 
+Check out a published tag from [GitHub Releases](https://github.com/Netcracker/qubership-monitoring-operator/releases).
+Use the CRD and operator charts from that same checkout.
+
+### Pinning release images
+
+The published `v0.89.0` checkout includes chart `1.6.1` with `:main` image defaults. The three release images are
+available under `:0.89.0`. To pin them when installing from that checkout, save these overrides in your deployment
+values file and pass it to Helm with `--values`:
+
+```yaml
+monitoringOperator:
+  image: ghcr.io/netcracker/qubership-monitoring-operator:0.89.0
+etcdCertsJob:
+  image: ghcr.io/netcracker/qubership-etcd-certs-to-secret:0.89.0
+integrationTests:
+  image: ghcr.io/netcracker/qubership-monitoring-int-tests:0.89.0
+```
+
+Apply these overrides after any example values files that set the same images.
+
 ### Basic Installation
 
 To install the chart with the release name `monitoring-operator`:
 
 ```bash
-helm install monitoring-operator charts/monitoring-operator
+helm install monitoring-operator charts/qubership-monitoring-operator
 ```
 
 ### Installation with Custom Namespace
 
 ```bash
-helm install monitoring-operator charts/monitoring-operator \
+helm install monitoring-operator charts/qubership-monitoring-operator \
   --namespace monitoring \
   --create-namespace
 ```
@@ -38,11 +58,33 @@ helm install monitoring-operator charts/monitoring-operator \
 ### Installation with Custom Values
 
 ```bash
-helm install monitoring-operator charts/monitoring-operator \
+helm install monitoring-operator charts/qubership-monitoring-operator \
   --namespace monitoring \
   --create-namespace \
   --values custom-values.yaml
 ```
+
+## Deploying images built from source
+
+The chart on `main` pins the project images to `appVersion`. After a version bump, this can be the next release,
+whose images are published when the release is built. To install from a development checkout, set the registry and tag
+to images that match your checkout. The example uses the project's `main` images.
+
+Run the CRD and Helm commands from the same checkout. For a profile that manages CRDs separately, follow its CRD
+procedure and add the image overrides to its Helm command.
+
+```bash
+registry=ghcr.io/netcracker
+tag=main
+kubectl apply --server-side --force-conflicts -f charts/qubership-monitoring-crds/crds/
+helm install monitoring-operator charts/qubership-monitoring-operator \
+  --skip-crds --namespace monitoring --create-namespace \
+  --set "monitoringOperator.image=${registry}/qubership-monitoring-operator:${tag}" \
+  --set "etcdCertsJob.image=${registry}/qubership-etcd-certs-to-secret:${tag}"
+```
+
+To install the integration tests too, add `--set integrationTests.install=true` and
+`--set "integrationTests.image=${registry}/qubership-monitoring-int-tests:${tag}"`.
 
 ## Ingress Configuration
 

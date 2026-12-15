@@ -142,7 +142,7 @@
         },
         "image": {
             "type": "string",
-            "description": "Prometheus adapter operator image to deploy.\nDefault: ghcr.io/netcracker/qubership-prometheus-adapter:main"
+            "description": "Prometheus adapter image to deploy.\nDefault: ghcr.io/netcracker/qubership-prometheus-adapter with the release tag pinned in the chart."
         },
         "install": {
             "type": "boolean",
@@ -184,7 +184,7 @@
                 },
                 "image": {
                     "type": "string",
-                    "description": "Prometheus adapter operator image to deploy.\nDefault: ghcr.io/netcracker/qubership-prometheus-adapter-operator:main"
+                    "description": "Prometheus adapter operator image to deploy.\nDefault: ghcr.io/netcracker/qubership-prometheus-adapter-operator with the release tag pinned in the chart."
                 },
                 "labels": {
                     "type": "object",

@@ -311,8 +311,10 @@ See the complete
 reference before configuring authentication, forwarded headers, metrics, or
 advanced pod settings.
 
-Apply the values through the normal monitoring chart installation or upgrade
-process. For a source checkout and a release named `monitoring-operator`:
+Apply the values through the normal monitoring chart installation or upgrade process. Use a published checkout of
+`v0.89.0` or later that matches your CRDs. For `v0.89.0`, apply the
+[release image overrides](../installation/deploy.md#pinning-release-images). The Helm release name is
+`monitoring-operator`.
 
 ```bash
 helm upgrade --install monitoring-operator \
