@@ -12,7 +12,7 @@ jobs:
     uses: netcracker/qubership-test-pipelines/.github/workflows/monitoring.yaml@47f21b45831991a2bf46eb82db1da26e6b748761 # v1.21.2
     with:
       service_branch: main
-      pipeline_branch: '8e9e3b0e7bd6911edbe48fc3e27ff74c241381a3' # v1.21.0 renovate: depName=Netcracker/qubership-test-pipelines
+      pipeline_branch: '47f21b45831991a2bf46eb82db1da26e6b748761' # v1.21.2 renovate: depName=Netcracker/qubership-test-pipelines
       repository_name: '${{ github.repository_owner }}/qubership-monitoring-operator'
       kind-layout: 'single-node'
       # The CRC action cannot install qemu-kvm on Ubuntu 26.04, which ubuntu-latest now uses.
