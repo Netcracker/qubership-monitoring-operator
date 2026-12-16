@@ -12,7 +12,8 @@
   ],
   "ignorePaths": [
     "**/examples/**",
-    "**/tests/**"
+    "**/tests/*/**",
+    "**/tests/!(optional_components_security_hardening_test.sh)"
   ],
   "pip_requirements": {
     "managerFilePatterns": [
@@ -22,6 +23,20 @@
   },
   "prConcurrentLimit": 20,
   "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Update Grafana Helm test image expectations with the chart defaults",
+      "managerFilePatterns": [
+        "/^tools/verify-helm-crds\\.sh$/",
+        "/^scripts/tests/optional_components_security_hardening_test\\.sh$/"
+      ],
+      "matchStrings": [
+        "(?m)^[\\t ]+\"docker\\.io/(?<depName>grafana/grafana):(?<currentValue>[^\"\\r\\n]+)\"[\\t ]*\\r?$",
+        "(?m)^assert_contains \"\\$\\{enforced_renderer_manifest\\}\" \"docker\\.io/(?<depName>grafana/grafana-image-renderer):(?<currentValue>[^\"\\r\\n]+)\"[\\t ]*\\r?$"
+      ],
+      "datasourceTemplate": "docker",
+      "depTypeTemplate": "annotated-version"
+    },
     {
       "customType": "regex",
       "description": "Update prefixed VictoriaMetrics config-reloader tags in Helm templates",
