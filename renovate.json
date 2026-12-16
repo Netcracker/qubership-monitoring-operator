@@ -31,8 +31,8 @@
         "/^scripts/tests/optional_components_security_hardening_test\\.sh$/"
       ],
       "matchStrings": [
-        "(?m)^[\\t ]+\"docker\\.io/(?<depName>grafana/grafana):(?<currentValue>[^\"\\r\\n]+)\"[\\t ]*\\r?$",
-        "(?m)^assert_contains \"\\$\\{enforced_renderer_manifest\\}\" \"docker\\.io/(?<depName>grafana/grafana-image-renderer):(?<currentValue>[^\"\\r\\n]+)\"[\\t ]*\\r?$"
+        "(?:^|\\r?\\n)[\\t ]+\"docker\\.io/(?<depName>grafana/grafana):(?<currentValue>[^\"\\r\\n]+)\"[\\t ]*(?:\\r?\\n|$)",
+        "(?:^|\\r?\\n)assert_contains \"\\$\\{enforced_renderer_manifest\\}\" \"docker\\.io/(?<depName>grafana/grafana-image-renderer):(?<currentValue>[^\"\\r\\n]+)\"[\\t ]*(?:\\r?\\n|$)"
       ],
       "datasourceTemplate": "docker",
       "depTypeTemplate": "annotated-version"
