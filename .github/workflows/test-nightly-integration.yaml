@@ -9,7 +9,7 @@ on:
 
 jobs:
   Nightly-Monitoring-Pipeline:
-    uses: netcracker/qubership-test-pipelines/.github/workflows/monitoring.yaml@8e9e3b0e7bd6911edbe48fc3e27ff74c241381a3 # v1.21.0
+    uses: netcracker/qubership-test-pipelines/.github/workflows/monitoring.yaml@47f21b45831991a2bf46eb82db1da26e6b748761 # v1.21.2
     with:
       service_branch: main
       pipeline_branch: '8e9e3b0e7bd6911edbe48fc3e27ff74c241381a3' # v1.21.0 renovate: depName=Netcracker/qubership-test-pipelines
