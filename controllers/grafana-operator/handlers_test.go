@@ -68,6 +68,26 @@ func TestHandleGrafanaDashboardCreate(t *testing.T) {
 	assert.Equal(t, desired.Spec.ResyncPeriod, got.Spec.ResyncPeriod)
 }
 
+func TestHandleGrafanaDashboardDoesNotRetryBadRequest(t *testing.T) {
+	cr := testPlatformMonitoring()
+	r := newGrafanaDashboardTestReconciler(t, cr)
+	c, ok := r.Client.(client.WithWatch)
+	require.True(t, ok)
+
+	badRequest := apierrors.NewBadRequest("Invalid dashboard")
+	var attempts int
+	r.Client = interceptor.NewClient(c, interceptor.Funcs{
+		Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error {
+			attempts++
+			return badRequest
+		},
+	})
+
+	err := r.handleGrafanaDashboard(testDashboardAsset, cr)
+	assert.ErrorIs(t, err, badRequest)
+	assert.Equal(t, 1, attempts)
+}
+
 func TestHandleGrafanaDashboardSkipsNoOpUpdate(t *testing.T) {
 	cr := testPlatformMonitoring()
 	desired, err := grafanaDashboard(cr, testDashboardAsset)
