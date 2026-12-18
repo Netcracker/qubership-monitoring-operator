@@ -16,7 +16,6 @@ rules:
       - grafanadatasources/status
       - grafanas
       - grafanas/status
-      - grafanas/finalizers
       - grafanamanifests
       - grafanamanifests/status
       - grafanafolders
@@ -48,7 +47,19 @@ rules:
   - apiGroups:
       - grafana.integreatly.org
     resources:
-      - "*/finalizers"
+      - grafanaalertrulegroups/finalizers
+      - grafanacontactpoints/finalizers
+      - grafanadashboards/finalizers
+      - grafanadatasources/finalizers
+      - grafanafolders/finalizers
+      - grafanalibrarypanels/finalizers
+      - grafanamanifests/finalizers
+      - grafanamutetimings/finalizers
+      - grafananotificationpolicies/finalizers
+      - grafananotificationpolicyroutes/finalizers
+      - grafananotificationtemplates/finalizers
+      - grafanas/finalizers
+      - grafanaserviceaccounts/finalizers
     verbs:
       - update
       - patch
