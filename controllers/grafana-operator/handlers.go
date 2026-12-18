@@ -107,9 +107,11 @@ func (r *GrafanaOperatorReconciler) handleGrafanaDashboard(fileName string, cr *
 		r.Log.Error(err, "Failed creating GrafanaDashboard manifest")
 		return err
 	}
-	// Retry on conflict: the grafana-operator (and other actors) write status/finalizers
-	// on GrafanaDashboard objects concurrently, so a Get-mutate-Update window can race.
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	// The converter can create the dashboard after our read, and Grafana Operator can update it concurrently.
+	retryable := func(err error) bool {
+		return errors.IsConflict(err) || errors.IsAlreadyExists(err)
+	}
+	return retry.OnError(retry.DefaultRetry, retryable, func() error {
 		// Explicitly set GVK to ensure correct API group (grafana.integreatly.org/v1beta1) is used.
 		// Required for Grafana Operator v5 migration from integreatly.org/v1alpha1.
 		checkObj := &grafv1.GrafanaDashboard{}
@@ -123,10 +125,15 @@ func (r *GrafanaOperatorReconciler) handleGrafanaDashboard(fileName string, cr *
 			return err
 		}
 
+		// The CRD forbids disabling cross-namespace imports on an existing dashboard.
+		desiredSpec := m.Spec
+		desiredSpec.AllowCrossNamespaceImport = desiredSpec.AllowCrossNamespaceImport ||
+			checkObj.Spec.AllowCrossNamespaceImport
+
 		// Only update when Spec or labels actually changed to avoid rewriting large
 		// dashboard CRs on every PlatformMonitoring reconcile (#447).
 		return r.UpdateIfChanged(checkObj, utils.AnyChanged(
-			utils.SetIfChanged(&checkObj.Spec, m.Spec),
+			utils.SetIfChanged(&checkObj.Spec, desiredSpec),
 			utils.SetLabelsIfChanged(checkObj, m.GetLabels()),
 		))
 	})
