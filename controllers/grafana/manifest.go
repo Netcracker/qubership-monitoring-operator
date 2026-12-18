@@ -666,13 +666,7 @@ func grafana(cr *monv1.PlatformMonitoring, sources grafanaCredentialSources, isO
 		// The cleanup hook uses this lifecycle label, so it must not be user-overridable.
 		graf.Labels[grafanaCleanupLabelKey] = grafanaCleanupLabelValue
 
-		if graf.Annotations == nil && cr.Spec.Grafana.Annotations != nil {
-			graf.SetAnnotations(cr.Spec.Grafana.Annotations)
-		} else if cr.Spec.Grafana.Annotations != nil {
-			for k, v := range cr.Spec.Grafana.Annotations {
-				graf.Annotations[k] = v
-			}
-		}
+		graf.SetAnnotations(mergeGrafanaAnnotations(graf.Annotations, cr.Spec.Grafana.Annotations))
 		// Set labels and annotations on the deployment pod template.
 		ensureDeploymentInitialized(&graf)
 		ensurePodSpecInitialized(&graf)
