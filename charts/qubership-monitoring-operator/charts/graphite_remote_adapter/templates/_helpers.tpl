@@ -11,7 +11,7 @@ Image can be found from:
     {{- printf "%s" .Values.image -}}
   {{- else -}}
     {{- /* # renovate: datasource=github-releases depName=Netcracker/qubership-graphite-remote-adapter versioning=semver */ -}}
-    {{- print "ghcr.io/netcracker/qubership-graphite-remote-adapter:0.8.2" -}}
+    {{- print "ghcr.io/netcracker/qubership-graphite-remote-adapter:0.9.0" -}}
   {{- end -}}
 {{- end -}}
 
