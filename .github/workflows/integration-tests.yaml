@@ -49,7 +49,7 @@ jobs:
       conclusion: ${{ steps.wait.outputs.conclusion }}
     steps:
       - name: Wait for build.yaml to complete
-        uses: netcracker/qubership-workflow-hub/actions/wait-for-workflow@2ce06b6025299e677e945f75bd627b13e6b82e49 # v3.2.0
+        uses: netcracker/qubership-workflow-hub/actions/wait-for-workflow@4db2f6be38c74391f8206c813febc187f2b7afeb # v3.3.0
         id: wait
         with:
           workflow: build.yaml
