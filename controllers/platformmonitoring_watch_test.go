@@ -437,3 +437,48 @@ func TestOwnIfServedSkipsMissingGVK(t *testing.T) {
 }
 
 var _ client.Object = &monv1.PlatformMonitoring{}
+
+func TestGrafanaChildPredicate(t *testing.T) {
+	p := grafanaChildPredicate()
+	base := &grafv1.Grafana{ObjectMeta: metav1.ObjectMeta{
+		Name: "grafana", Namespace: "monitoring", Generation: 1, ResourceVersion: "1",
+		Labels: map[string]string{"app": "grafana"},
+		Annotations: map[string]string{
+			"a": "1",
+			"operator.grafana.com/applied-notificationpolicy":       "policy",
+			"monitoring.netcracker.com/grafana-managed-annotations": "a",
+		},
+	}}
+	tests := []struct {
+		name   string
+		mutate func(*grafv1.Grafana)
+		want   bool
+	}{
+		{"generation change", func(g *grafv1.Grafana) { g.Generation = 2 }, true},
+		{"label change", func(g *grafv1.Grafana) { g.Labels["app"] = "other" }, true},
+		{"managed annotation changed", func(g *grafv1.Grafana) { g.Annotations["a"] = "hacked" }, true},
+		{"managed annotation deleted", func(g *grafv1.Grafana) { delete(g.Annotations, "a") }, true},
+		{"unmanaged annotation changed", func(g *grafv1.Grafana) {
+			g.Annotations["operator.grafana.com/applied-notificationpolicy"] = "other"
+			g.Annotations["foo/bar"] = "x"
+		}, false},
+		{"resourceVersion only", func(*grafv1.Grafana) {}, false},
+	}
+	for _, tt := range tests {
+		changed := base.DeepCopy()
+		changed.ResourceVersion = "2"
+		tt.mutate(changed)
+		if got := p.Update(event.UpdateEvent{ObjectOld: base, ObjectNew: changed}); got != tt.want {
+			t.Errorf("%s: Update() = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+	if !p.Create(event.CreateEvent{Object: base}) {
+		t.Error("create must enqueue")
+	}
+	if !p.Delete(event.DeleteEvent{Object: base}) {
+		t.Error("confirmed delete must enqueue")
+	}
+	if p.Delete(event.DeleteEvent{Object: base, DeleteStateUnknown: true}) {
+		t.Error("delete with unknown final state must not enqueue")
+	}
+}

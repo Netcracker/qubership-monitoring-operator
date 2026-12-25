@@ -52,6 +52,24 @@ Grafana Operator v5 does not use `dashboardLabelSelector` or `dashboardNamespace
 `integreatly.org/v1alpha1` dashboards are converted, set the
 [Grafana converter selectors](grafana-converter.md#dashboard-selection).
 
+The operator applies `annotations` to the Grafana custom resource and to the Grafana pod template. It adds and updates
+these keys and removes a key from both after you remove it from `annotations`. On the custom resource, annotations
+that other tools set stay untouched. The operator records the keys it manages there in the
+`monitoring.netcracker.com/grafana-managed-annotations` annotation; do not edit it.
+
+Monitoring Operator and Grafana Operator write the following keys on the custom resource themselves. If you set them
+in `annotations`, the operator copies them to the pod template only:
+
+- `monitoring.netcracker.com/grafana-managed-annotations`
+- `monitoring.netcracker.com/grafana-admin-password-checksum`
+- any key with the `operator.grafana.com/` prefix
+
+If you change or remove a managed annotation on the Grafana custom resource, the next reconcile restores it. The
+change itself triggers that reconcile when watch-based reconciliation is on, which it is unless
+`WATCH_BASED_RECONCILE` is `false` or `0`, and the Grafana CRD was installed before the operator started. Otherwise,
+the next reconcile follows a change to the `PlatformMonitoring` spec, labels, or annotations, or the periodic repair
+set by `RECONCILIATION_INTERVAL`. While `grafana.paused` is `true`, the operator does not restore it.
+
 Example:
 
 ```yaml
