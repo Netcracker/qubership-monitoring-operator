@@ -49,7 +49,7 @@ jobs:
       conclusion: ${{ steps.wait.outputs.conclusion }}
     steps:
       - name: Wait for build.yaml to complete
-        uses: netcracker/qubership-workflow-hub/actions/wait-for-workflow@cdfcd0a8abd7ba80d7a04a4e9debfb4e24995f1a # v3.0.1
+        uses: netcracker/qubership-workflow-hub/actions/wait-for-workflow@4db2f6be38c74391f8206c813febc187f2b7afeb # v3.3.0
         id: wait
         with:
           workflow: build.yaml
@@ -63,10 +63,10 @@ jobs:
           github.event.pull_request.user.login != 'dependabot[bot]' &&
           github.event.pull_request.user.login != 'renovate[bot]'
         )
-    uses: netcracker/qubership-test-pipelines/.github/workflows/monitoring.yaml@4ebc866a2ca5e308d2fad2e91de81a0aa6d42ba5 # v1.19.1
+    uses: netcracker/qubership-test-pipelines/.github/workflows/monitoring.yaml@47f21b45831991a2bf46eb82db1da26e6b748761 # v1.21.2
     with:
       service_branch: ${{ github.sha }}
-      pipeline_branch: '4ebc866a2ca5e308d2fad2e91de81a0aa6d42ba5' # v1.19.1 renovate: depName=Netcracker/qubership-test-pipelines
+      pipeline_branch: '47f21b45831991a2bf46eb82db1da26e6b748761' # v1.21.2 renovate: depName=Netcracker/qubership-test-pipelines
       repository_name: '${{ github.repository_owner }}/qubership-monitoring-operator'
       kind-layout: 'single-node'
       # The CRC action cannot install qemu-kvm on Ubuntu 26.04, which ubuntu-latest now uses.
