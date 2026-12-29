@@ -2345,7 +2345,7 @@ single instance's headroom.
 <!-- markdownlint-disable line-length -->
 * Compiled from external research (upstream issues and vendor documentation); not confirmed on a live installation.
 * [Repeated OOM'ing due to a large number of namespaces (Issue #493)](https://github.com/kubernetes/kube-state-metrics/issues/493)
-* [kube-state-metrics Troubleshooting (OOMKilled / rule of thumb)](https://kubestatemetrics.com/blog/troubleshooting/)
+* [Scaling kube-state-metrics](https://github.com/kubernetes/kube-state-metrics#scaling-kube-state-metrics)
 <!-- markdownlint-enable line-length -->
 
 ### kube-state-metrics stops exposing metrics after a Kubernetes upgrade with "is forbidden"
