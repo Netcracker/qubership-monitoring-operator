@@ -1,6 +1,6 @@
 non_operator_managed = ['BLACKBOX-EXPORTER', 'CERT-EXPORTER', 'CLOUDWATCH-EXPORTER',
                         'CONFIGURATIONS-STREAMER', 'GRAPHITE-REMOTE-ADAPTER',
-                        'NETWORK-LATENCY-EXPORTER', 'PROMETHEUS-ADAPTER',
+                        'PROMETHEUS-ADAPTER',
                         'PROMETHEUS-ADAPTER-OPERATOR', 'PROMITOR-AGENT-SCRAPER',
                         'PROMXY', 'VERSION-EXPORTER', 'GRAFANA', 'JSON-EXPORTER']
 

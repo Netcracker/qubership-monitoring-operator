@@ -1,0 +1,335 @@
+package networklatencyexporter
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	mon "github.com/Netcracker/qubership-monitoring-operator/api/v1"
+	"github.com/Netcracker/qubership-monitoring-operator/controllers/utils"
+	apps "k8s.io/api/apps/v1"
+	core "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/yaml"
+)
+
+// Emulate the cache missing the creation event until after the final cleanup.
+type delayedLists struct{ client.Client }
+
+func (delayedLists) List(context.Context, client.ObjectList, ...client.ListOption) error { return nil }
+
+func TestOwnershipAndCleanup(t *testing.T) {
+	ctx := t.Context()
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{mon.AddToScheme, core.AddToScheme, apps.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pm := &mon.PlatformMonitoring{ObjectMeta: metav1.ObjectMeta{Name: "pm", Namespace: "monitoring", UID: "pm-id"}}
+	pm.Spec.NetworkLatencyExporter = &mon.NetworkLatencyExporter{Name: "exporter"}
+	foreign := service(pm)
+	foreign.Name = "other"
+	existing := service(pm)
+	existing.Labels = nil
+	existing.Spec.ClusterIP = "10.0.0.1"
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existing, foreign).Build()
+	r := Reconciler{ComponentReconciler: &utils.ComponentReconciler{Client: c, Scheme: scheme}}
+	if _, err := ensure(ctx, r, pm, service(pm), utils.SyncService); err == nil {
+		t.Fatal("took over unrelated Service")
+	}
+	if err := c.Delete(ctx, existing); err != nil {
+		t.Fatal(err)
+	}
+	created, err := ensure(ctx, r, pm, service(pm), utils.SyncService)
+	if err != nil || !metav1.IsControlledBy(created, pm) {
+		t.Fatalf("creation failed: %v", err)
+	}
+	delete(created.Labels, ownerLabel)
+	if err := c.Update(ctx, created); err != nil {
+		t.Fatal(err)
+	}
+	repaired, err := ensure(ctx, r, pm, service(pm), utils.SyncService)
+	if err != nil || repaired.Labels[ownerLabel] != string(pm.UID) {
+		t.Fatalf("marker repair failed: %v", err)
+	}
+	delete(repaired.Labels, ownerLabel)
+	if err := c.Update(ctx, repaired); err != nil {
+		t.Fatal(err)
+	}
+	r.APIReader = c
+	r.Client = delayedLists{c}
+	if err := r.prune(ctx, pm, false, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	list := &core.ServiceList{}
+	if err := c.List(ctx, list); err != nil || len(list.Items) != 1 || list.Items[0].Name != foreign.Name {
+		t.Fatalf("unsafe cleanup: %v, %v", list, err)
+	}
+}
+
+func TestReadinessTransitions(t *testing.T) {
+	ds := &apps.DaemonSet{ObjectMeta: metav1.ObjectMeta{Generation: 2, Labels: map[string]string{ownerLabel: "id"}}}
+	ds.Status = apps.DaemonSetStatus{ObservedGeneration: 2, DesiredNumberScheduled: 1, UpdatedNumberScheduled: 1, NumberReady: 1, NumberAvailable: 1}
+	old := ds.DeepCopy()
+	old.Status.ObservedGeneration = 1
+	if !ReadinessChanged(old, ds) || ReadinessChanged(ds, ds) {
+		t.Fatal("incorrect rollout event")
+	}
+	old = ds.DeepCopy()
+	ds.Status.NumberReady = 0
+	if !ReadinessChanged(old, ds) {
+		t.Fatal("missed loss of readiness")
+	}
+	ds.Labels = nil
+	if ReadinessChanged(old, ds) {
+		t.Fatal("unrelated DaemonSet")
+	}
+}
+
+func TestRawSocketsBoundToHelmImage(t *testing.T) {
+	t.Setenv("NETWORK_LATENCY_EXPORTER_PRIVILEGED_SHA256", "")
+	pm := &mon.PlatformMonitoring{ObjectMeta: metav1.ObjectMeta{Name: "platformmonitoring", Namespace: "abcdefghijklmnopqrstuvwxy-prod"}}
+	pm.Spec.NetworkLatencyExporter = &mon.NetworkLatencyExporter{Name: "exporter", Image: "example:1"}
+	t.Setenv("NETWORK_LATENCY_EXPORTER_NET_RAW", pm.Namespace+"/platformmonitoring/exporter@example:1")
+	for _, image := range []string{"example:1", "example:2"} {
+		pm.Spec.NetworkLatencyExporter.Image = image
+		ds, err := daemonSet(pm, "sa", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pod := ds.Spec.Template
+		if pod.Labels["app.kubernetes.io/instance"] != "abcdefghijklmnopqrstuvwxy-exporter" {
+			t.Fatal(pod.Labels)
+		}
+		sc := pod.Spec.Containers[0].SecurityContext
+		if *sc.AllowPrivilegeEscalation || len(sc.Capabilities.Drop) != 1 || sc.Capabilities.Drop[0] != "ALL" {
+			t.Fatal(sc)
+		}
+		if got := sc.Capabilities.Add; (len(got) == 1 && got[0] == "NET_RAW") != (image == "example:1") {
+			t.Fatalf("image %s: capabilities %v", image, got)
+		}
+	}
+}
+
+func TestStackValuesReachWorkload(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("Helm required for stack integration")
+	}
+	const values = `
+networkLatencyExporter:
+  install: true
+  name: latency
+  image: example/latency:custom
+  serviceAccount: {create: false, name: existing}
+  requestTimeout: 7
+  timeout: 42s
+  packetsNum: 13
+  packetSize: 96
+  discoverEnable: false
+  checkTarget: "TCP:443"
+  latencyTypes: custom
+  priorityClassName: high
+  extraArgs: ["--log.level=debug"]
+  labels: {custom: pod, app.kubernetes.io/instance: custom-tag}
+  additionalLabels: {extra: ds}
+  annotations: {revision: test}
+  nodeSelector: {pool: worker}
+  affinity: {nodeAffinity: {}}
+  tolerations: [{operator: Exists, key: worker}]
+  resources: {requests: {cpu: 123m}}
+  securityContext: {runAsUser: 3456}
+  serviceMonitor: {enabled: true, interval: 51s, scrapeTimeout: 12s}
+`
+	cmd := exec.Command("helm", "template", "test", "../../charts/qubership-monitoring-operator", "--namespace", "monitoring", "--show-only", "templates/operator/platformmonitoring.yaml", "-f", "-")
+	cmd.Stdin = strings.NewReader(values)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("helm: %v: %s", err, err.(*exec.ExitError).Stderr)
+	}
+	pm := &mon.PlatformMonitoring{}
+	if err := yaml.Unmarshal(out, pm); err != nil {
+		t.Fatal(err)
+	}
+	c := pm.Spec.NetworkLatencyExporter
+	if c == nil || !c.Install || c.Paused || c.CreateServiceAccount == nil || *c.CreateServiceAccount || c.ServiceAccountName != "existing" || c.ServiceMonitor == nil || !c.ServiceMonitor.Enabled {
+		t.Fatalf("unexpected CR: %+v", c)
+	}
+	t.Setenv("NETWORK_LATENCY_EXPORTER_NET_RAW", "")
+	t.Setenv("NETWORK_LATENCY_EXPORTER_PRIVILEGED_SHA256", "")
+	ds, err := daemonSet(pm, c.ServiceAccountName, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := ds.Spec.Template
+	ctr := pod.Spec.Containers[0]
+	if pod.Labels["app.kubernetes.io/instance"] != "custom-tag" || ds.Labels["app.kubernetes.io/instance"] != "custom-tag" || ds.Name != "latency" || ctr.Image != "example/latency:custom" || pod.Spec.ServiceAccountName != "existing" ||
+		ds.Labels["extra"] != "ds" || pod.Labels["extra"] != "" || pod.Labels["custom"] != "pod" || ds.Labels["custom"] != "pod" ||
+		ds.Annotations["revision"] != "test" || pod.Annotations["revision"] != "test" || pod.Spec.PriorityClassName != "high" ||
+		pod.Spec.NodeSelector["pool"] != "worker" || pod.Spec.Affinity == nil || pod.Spec.Affinity.NodeAffinity == nil ||
+		len(pod.Spec.Tolerations) != 1 || pod.Spec.Tolerations[0].Key != "worker" || ctr.Resources.Requests.Cpu().MilliValue() != 123 ||
+		len(ctr.Args) != 1 || ctr.Args[0] != "--log.level=debug" || *pod.Spec.SecurityContext.RunAsUser != 3456 {
+		t.Fatalf("lost Helm setting: %+v", ds)
+	}
+	sc := ctr.SecurityContext
+	if *sc.AllowPrivilegeEscalation || !*sc.ReadOnlyRootFilesystem || len(sc.Capabilities.Add) > 0 || sc.Capabilities.Drop[0] != "ALL" || pod.Spec.Volumes[0].EmptyDir.SizeLimit.String() != "100Mi" || pod.Spec.ShareProcessNamespace != nil {
+		t.Fatal("unexpected security defaults")
+	}
+	env := map[string]string{}
+	for _, v := range ctr.Env {
+		env[v.Name] = v.Value
+	}
+	for key, want := range map[string]string{"REQUEST_TIMEOUT": "7", "TIMEOUT": "42s", "PACKETS_NUM": "13", "PACKET_SIZE": "96", "DISCOVER_ENABLE": "false", "CHECK_TARGET": "TCP:443", "LATENCY_TYPES": "custom"} {
+		if env[key] != want {
+			t.Errorf("%s = %q, want %q", key, env[key], want)
+		}
+	}
+	ep := monitor(pm).Spec.Endpoints[0]
+	if ep.Interval != "51s" || ep.ScrapeTimeout != "12s" {
+		t.Fatalf("monitor: %+v", ep)
+	}
+	// An update must converge as well as an initial create.
+	drift := ds.DeepCopy()
+	drift.Spec.Template.Spec = core.PodSpec{HostNetwork: true, HostPID: true, HostIPC: true, InitContainers: []core.Container{{Name: "unexpected"}}}
+	drift.Labels = nil
+	drift.Spec.Template.Annotations = nil
+	if !syncDaemonSet(drift, ds) || syncDaemonSet(drift, ds) || drift.Spec.Template.Spec.Containers[0].Image != ctr.Image || drift.Spec.Template.Spec.HostNetwork || drift.Spec.Template.Spec.HostPID || drift.Spec.Template.Spec.HostIPC || len(drift.Spec.Template.Spec.InitContainers) > 0 {
+		t.Fatal("failed to converge")
+	}
+}
+
+func TestStackValuesReachWorkloadNullOverrides(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("Helm required for stack integration")
+	}
+	cmd := exec.Command("helm", "template", "test", "../../charts/qubership-monitoring-operator",
+		"--show-only", "templates/operator/deployment.yaml",
+		"--show-only", "templates/operator/platformmonitoring.yaml", "-f", "-")
+	cmd.Stdin = strings.NewReader(`
+networkLatencyExporter:
+  install: true
+  paused: null
+  serviceAccount: {create: null, name: existing}
+  rbac: {privileged: true}
+  timeout: null
+  discoverEnable: null
+  packetsNum: 0
+`)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("helm: %v: %s", err, err.(*exec.ExitError).Stderr)
+	}
+	var approved, actual *mon.NetworkLatencyExporter
+	for _, doc := range strings.Split(string(out), "\n---") {
+		var obj struct {
+			Kind string
+			Data map[string]string
+			Spec struct {
+				NetworkLatencyExporter *mon.NetworkLatencyExporter
+			}
+		}
+		if err := yaml.Unmarshal([]byte(doc), &obj); err != nil {
+			t.Fatal(err)
+		}
+		switch obj.Kind {
+		case "PlatformMonitoring":
+			actual = obj.Spec.NetworkLatencyExporter
+		case "ConfigMap":
+			if err := json.Unmarshal([]byte(obj.Data["spec.json"]), &approved); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// Helm versions differ in whether null removes the key or restores the subchart
+	// default. Neither may leave the decision to CRD defaulting.
+	for _, cfg := range []*mon.NetworkLatencyExporter{actual, approved} {
+		if cfg == nil || cfg.Paused || cfg.CreateServiceAccount == nil ||
+			cfg.ServiceAccountName != "existing" || cfg.Timeout != "100s" || cfg.DiscoverEnable == nil ||
+			!*cfg.DiscoverEnable || cfg.PacketsNum != 0 {
+			t.Fatalf("unexpected normalized configuration: %+v", cfg)
+		}
+	}
+	if *actual.CreateServiceAccount != *approved.CreateServiceAccount {
+		t.Fatal("account ownership must match the approved configuration")
+	}
+}
+
+func TestRestoreServiceAccountTokenPolicy(t *testing.T) {
+	desired := &apps.DaemonSet{}
+	live := desired.DeepCopy()
+	disabled := false
+	live.Spec.Template.Spec.AutomountServiceAccountToken = &disabled
+	if !syncDaemonSet(live, desired) || live.Spec.Template.Spec.AutomountServiceAccountToken != nil {
+		t.Fatal("expected to restore the inherited ServiceAccount token policy")
+	}
+	if syncDaemonSet(live, desired) {
+		t.Fatal("second reconciliation must not write")
+	}
+}
+
+func TestPrivilegedGrantRequiresApprovedSpec(t *testing.T) {
+	pm := &mon.PlatformMonitoring{ObjectMeta: metav1.ObjectMeta{Name: "platformmonitoring", Namespace: "monitoring"}}
+	cfg := &mon.NetworkLatencyExporter{Name: "exporter", Image: "example:1", ServiceAccountName: "sa"}
+	pm.Spec.NetworkLatencyExporter = cfg
+	approved, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WATCH_NAMESPACE", pm.Namespace)
+	path := filepath.Join(t.TempDir(), "approval.json")
+	if err := os.WriteFile(path, approved, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NETWORK_LATENCY_EXPORTER_PRIVILEGED_SHA256", fmt.Sprintf("%x", sha256.Sum256(approved)))
+	ds, err := buildDaemonSet(pm, "sa", false, path)
+	if err != nil || !*ds.Spec.Template.Spec.Containers[0].SecurityContext.Privileged {
+		t.Fatalf("approved spec: %v", err)
+	}
+	cfg.Image = "example:2"
+	if _, err := buildDaemonSet(pm, "sa", false, path); err == nil {
+		t.Fatal("unapproved image got the grant")
+	}
+	pm.Name = "other"
+	ds, err = buildDaemonSet(pm, "sa", false, path)
+	if err != nil || ds.Spec.Template.Spec.Containers[0].SecurityContext.Privileged != nil {
+		t.Fatalf("unexpected grant to another CR: %v", err)
+	}
+}
+
+func TestEmptyMonitorDurations(t *testing.T) {
+	pm := &mon.PlatformMonitoring{}
+	pm.Spec.NetworkLatencyExporter = &mon.NetworkLatencyExporter{ServiceMonitor: &mon.NetworkLatencyServiceMonitor{Enabled: true}}
+	ep := monitor(pm).Spec.Endpoints[0]
+	if ep.Interval != "30s" || ep.ScrapeTimeout != "20s" {
+		t.Fatalf("missing fallback: %+v", ep)
+	}
+}
+
+func TestMonitorPreservesExternalSelector(t *testing.T) {
+	pm := &mon.PlatformMonitoring{}
+	pm.Spec.NetworkLatencyExporter = &mon.NetworkLatencyExporter{Name: "nle", ServiceMonitor: &mon.NetworkLatencyServiceMonitor{Enabled: true}}
+	live := monitor(pm)
+	live.Labels["release"] = "review-prom"
+	live.Labels[nameLabel] = "wrong"
+	if !syncMonitor(live, monitor(pm)) || live.Labels["release"] != "review-prom" || live.Labels[nameLabel] != "nle" || syncMonitor(live, monitor(pm)) {
+		t.Fatal(live.Labels)
+	}
+}
+
+func TestObservedEmptyPool(t *testing.T) {
+	ds := &apps.DaemonSet{ObjectMeta: metav1.ObjectMeta{Generation: 1, Labels: map[string]string{ownerLabel: "id"}}}
+	old := ds.DeepCopy()
+	ds.Status.ObservedGeneration = 1
+	if noTargets(old) || !noTargets(ds) || ready(ds) || !ReadinessChanged(old, ds) {
+		t.Fatal("empty pool must settle only once observed")
+	}
+}

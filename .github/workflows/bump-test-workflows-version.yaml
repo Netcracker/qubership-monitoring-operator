@@ -6,6 +6,7 @@ name: Bump qubership-test-pipelines version
 on: workflow_dispatch
 jobs:
   bump:
+    if: github.ref == 'refs/heads/main'
     permissions:
       contents: write
       pull-requests: write

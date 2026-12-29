@@ -12,6 +12,8 @@ on:
       - synchronize
     paths:
       - 'docs/**'
+      - 'components/network-latency-exporter/docs/**'
+      - 'components/network-latency-exporter/*.md'
       - '*.md'
       - '.lycheeignore'
       - '.github/workflows/link-checker.yaml'
@@ -21,6 +23,8 @@ on:
       - main
     paths:
       - 'docs/**'
+      - 'components/network-latency-exporter/docs/**'
+      - 'components/network-latency-exporter/*.md'
       - '*.md'
       - '.lycheeignore'
       - '.github/workflows/link-checker.yaml'

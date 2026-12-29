@@ -27,6 +27,7 @@ import (
 	grafanaoperator "github.com/Netcracker/qubership-monitoring-operator/controllers/grafana-operator"
 	kubernetesmonitors "github.com/Netcracker/qubership-monitoring-operator/controllers/kubernetes-monitors"
 	"github.com/Netcracker/qubership-monitoring-operator/controllers/kubestatemetrics"
+	"github.com/Netcracker/qubership-monitoring-operator/controllers/networklatencyexporter"
 	"github.com/Netcracker/qubership-monitoring-operator/controllers/nodeexporter"
 	"github.com/Netcracker/qubership-monitoring-operator/controllers/prometheus"
 	prometheusoperator "github.com/Netcracker/qubership-monitoring-operator/controllers/prometheus-operator"
@@ -61,7 +62,8 @@ import (
 type PlatformMonitoringReconciler struct {
 	Log logr.Logger
 	client.Client
-	Scheme *runtime.Scheme
+	APIReader client.Reader
+	Scheme    *runtime.Scheme
 	// Cluster Config
 	Config *rest.Config
 	// Client to discovery cluster API
@@ -77,8 +79,8 @@ const (
 	prometheusDeprecationReason  = "PrometheusDeprecated"
 	prometheusDeprecationMessage = "Managed Prometheus is deprecated and will be removed in the next release. " +
 		"Migrate to VictoriaMetrics."
-	grafanaPendingRequeueAfter = 10 * time.Second
-	grafanaAdminSecretSuffix   = "-admin-credentials"
+	componentPendingRequeueAfter = 10 * time.Second
+	grafanaAdminSecretSuffix     = "-admin-credentials"
 )
 
 // +kubebuilder:rbac:groups=monitoring.netcracker.com,resources=platformmonitorings,verbs=get;list;watch;create;update;patch;delete
@@ -97,7 +99,13 @@ const (
 func (r *PlatformMonitoringReconciler) Reconcile(context context.Context, request ctrl.Request) (ctrl.Result, error) {
 	// Fetch the PlatformMonitoring instance
 	customResourceInstance := &qubershiporgv1.PlatformMonitoring{}
-	err := r.Client.Get(context, request.NamespacedName, customResourceInstance)
+	// Read the current status before comparing it with child readiness. A second
+	// watch event may arrive before the cache observes our preceding status write.
+	var reader client.Reader = r.Client
+	if r.APIReader != nil {
+		reader = r.APIReader
+	}
+	err := reader.Get(context, request.NamespacedName, customResourceInstance)
 	if err != nil {
 		if errors.IsNotFound(err) {
 			// Request object not found, could have been deleted after reconcile request.
@@ -267,6 +275,42 @@ func (r *PlatformMonitoringReconciler) Reconcile(context context.Context, reques
 		r.removeStatus(customResourceInstance, "ReconcileNodeExporterStatus")
 	}
 
+	// Only revisit an absent spec to clean up a previously managed exporter.
+	exporterPending := false
+	_, previousExporter := r.getCondition(customResourceInstance, networklatencyexporter.Reason)
+	if customResourceInstance.Spec.NetworkLatencyExporter != nil || previousExporter != nil {
+		var reconcileErr error
+		var state string
+		// Persist the cleanup marker before creating children. Status.Update replaces
+		// the object with the API response, so keep the effective defaults on our copy.
+		if cfg := customResourceInstance.Spec.NetworkLatencyExporter; cfg != nil && cfg.Install && !cfg.Paused && previousExporter == nil {
+			progress := customResourceInstance.DeepCopy()
+			reconcileErr = r.updateStatus(progress, "Progressing", "False", networklatencyexporter.Reason, "Network Latency Exporter: Progressing")
+			if reconcileErr == nil {
+				customResourceInstance.ResourceVersion = progress.ResourceVersion
+				customResourceInstance.Status = progress.Status
+			}
+		}
+		if reconcileErr == nil {
+			exporter := networklatencyexporter.Reconciler{APIReader: r.APIReader, ComponentReconciler: &utils.ComponentReconciler{Client: r.Client, Scheme: r.Scheme, Dc: r.DiscoveryClient, Log: r.Log}}
+			state, reconcileErr = exporter.Run(context, customResourceInstance)
+		}
+		switch {
+		case reconcileErr != nil:
+			r.Log.Error(reconcileErr, "Reconciliation of network-latency-exporter failed")
+			r.prepareStatusForUpdate(customResourceInstance, "Failed", "False", networklatencyexporter.Reason, reconcileErr.Error())
+		case customResourceInstance.Spec.NetworkLatencyExporter == nil:
+			r.removeStatus(customResourceInstance, networklatencyexporter.Reason)
+		default:
+			exporterPending = state == "Progressing"
+			status := "False"
+			if state == "Ready" {
+				status = "True"
+			}
+			r.prepareStatusForUpdate(customResourceInstance, state, status, networklatencyexporter.Reason, "Network Latency Exporter: "+state)
+		}
+	}
+
 	//// Grafana Operator should create first because it should create CRDs:
 	//// * Grafana
 	//// * GrafanaDatasource
@@ -331,17 +375,19 @@ func (r *PlatformMonitoringReconciler) Reconcile(context context.Context, reques
 		return reconcile.Result{Requeue: true}, nil
 	}
 
-	if grafanaPending {
+	if grafanaPending || exporterPending {
 		r.prepareStatusForUpdate(customResourceInstance, "In progress", "False",
 			"ReconcileCycleStatus", "Monitoring service reconcile cycle in progress")
 		customResourceInstance.Status.ObservedGeneration = customResourceInstance.Generation
-		r.Log.Info("Grafana reconciliation is pending; requeue", "error", grafanaPendingErr)
+		if grafanaPending {
+			r.Log.Info("Grafana reconciliation is pending; requeue", "error", grafanaPendingErr)
+		}
 		if !apiequality.Semantic.DeepEqual(statusBeforeReconcile, &customResourceInstance.Status) {
 			if err = r.Client.Status().Update(context, customResourceInstance); err != nil {
 				r.Log.Error(err, "Update status failed")
 			}
 		}
-		return reconcile.Result{RequeueAfter: grafanaPendingRequeueAfter}, nil
+		return reconcile.Result{RequeueAfter: componentPendingRequeueAfter}, nil
 	}
 
 	r.prepareStatusForUpdate(customResourceInstance, "Successful", "True", "ReconcileCycleStatus", "Monitoring service reconcile cycle succeeded")
@@ -355,6 +401,7 @@ func (r *PlatformMonitoringReconciler) Reconcile(context context.Context, reques
 	if !apiequality.Semantic.DeepEqual(statusBeforeReconcile, &customResourceInstance.Status) {
 		if err = r.Client.Status().Update(context, customResourceInstance); err != nil {
 			r.Log.Error(err, "Update status failed")
+			return reconcile.Result{}, err
 		}
 	}
 
@@ -363,6 +410,7 @@ func (r *PlatformMonitoringReconciler) Reconcile(context context.Context, reques
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *PlatformMonitoringReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.APIReader = mgr.GetAPIReader()
 	b := ctrl.NewControllerManagedBy(mgr).
 		For(&qubershiporgv1.PlatformMonitoring{}, builder.WithPredicates(platformMonitoringPredicate())).
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.requestsForPlatformMonitorings),

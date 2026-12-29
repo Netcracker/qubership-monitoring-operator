@@ -1044,35 +1044,35 @@ Return resources for networkLatencyExporter by HWE profile.
 */}}
 {{- define "networkLatencyExporter.resources" -}}
   {{- if .Values.resources -}}
-      {{- toYaml .Values.resources | nindent 12 }}
+      {{- toYaml .Values.resources }}
   {{- else if eq .Values.global.profile "small" -}}
-            requests:
-              cpu: 70m
-              memory: 100Mi
-            limits:
-              cpu: 150m
-              memory: 200Mi
+requests:
+  cpu: 70m
+  memory: 100Mi
+limits:
+  cpu: 150m
+  memory: 200Mi
   {{- else if eq .Values.global.profile "medium" -}}
-            requests:
-              cpu: 150m
-              memory: 200Mi
-            limits:
-              cpu: 250m
-              memory: 300Mi
+requests:
+  cpu: 150m
+  memory: 200Mi
+limits:
+  cpu: 250m
+  memory: 300Mi
   {{- else if eq .Values.global.profile "large" -}}
-            requests:
-              cpu: 200m
-              memory: 250Mi
-            limits:
-              cpu: 300m
-              memory: 350Mi
+requests:
+  cpu: 200m
+  memory: 250Mi
+limits:
+  cpu: 300m
+  memory: 350Mi
   {{- else -}}
-            requests:
-              cpu: 100m
-              memory: 128Mi
-            limits:
-              cpu: 200m
-              memory: 256Mi
+requests:
+  cpu: 100m
+  memory: 128Mi
+limits:
+  cpu: 200m
+  memory: 256Mi
   {{- end -}}
 {{- end -}}
 

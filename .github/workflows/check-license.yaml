@@ -6,3 +6,33 @@ on:
 jobs:
   check-license:
     uses: Netcracker/qubership-workflow-hub/.github/workflows/go-check-license.yaml@4db2f6be38c74391f8206c813febc187f2b7afeb # v3.3.0
+
+  # Hub v3.3.0 selects only the first go.mod. Keep its policy and advisory behavior
+  # until the shared workflow can enumerate modules itself.
+  module-licenses:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      GOWORK: 'off'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: '**/go.sum'
+      - name: Check every module against the repository license policy
+        run: |
+          go install github.com/frapposelli/wwhrd@v0.4.0
+          git ls-files -z -- go.mod ':(glob)components/*/go.mod' > "$RUNNER_TEMP/modules"
+          while IFS= read -r -d '' manifest; do
+            echo "::group::License check for $manifest"
+            (
+              cd "$(dirname "$manifest")"
+              go mod vendor
+              wwhrd check -f "$GITHUB_WORKSPACE/.wwhrd.yml" || echo "::warning::License check failed for $manifest"
+            )
+            echo "::endgroup::"
+          done < "$RUNNER_TEMP/modules"

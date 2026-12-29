@@ -1,0 +1,51 @@
+commonDashboards:
+  install: false
+global:
+  privilegedRights: false
+grafana:
+  install: false
+  operator:
+    install: false
+grafanaConverter:
+  install: false
+grafanaDashboards:
+  install: false
+kubeStateMetrics:
+  install: false
+kubernetesMonitors:
+  apiserverServiceMonitor:
+    install: false
+  coreDnsServiceMonitor:
+    install: false
+  etcdServiceMonitor:
+    install: false
+  kubeControllerManagerServiceMonitor:
+    install: false
+  kubeSchedulerServiceMonitor:
+    install: false
+  kubeletServiceMonitor:
+    install: false
+  nginxIngressPodMonitor:
+    install: false
+  openshiftApiserverOperatorServiceMonitor:
+    install: false
+  openshiftApiserverServiceMonitor:
+    install: false
+  openshiftClusterVersionOperatorServiceMonitor:
+    install: false
+  openshiftHAProxyServiceMonitor:
+    install: false
+  openshiftStatemetricsServiceMonitor:
+    install: false
+networkLatencyExporter:
+  createGrafanaDashboards: false
+  install: true
+  rbac:
+    allowNetRaw: true
+nodeExporter:
+  install: false
+prometheusRules:
+  install: false
+victoriametrics:
+  vmOperator:
+    install: false

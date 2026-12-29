@@ -1,34 +1,12 @@
 name: 'Tests: Run monitoring integration tests'
 
 on:
-  push:
-    branches:
-      - main
-    tags:
-      - v*
-    paths:
-      - .github/workflows/integration-tests.yaml
-      - .github/expected-vm-cr-statuses.json
-      - api/**
-      - charts/**
-      - cmd/**
-      - controllers/**
-      - test/robot-tests/**
-  pull_request:
-    branches:
-      - '**'
-    types:
-      - opened
-      - synchronize
-      - reopened
-    paths:
-      - .github/workflows/integration-tests.yaml
-      - .github/expected-vm-cr-statuses.json
-      - api/**
-      - charts/**
-      - cmd/**
-      - controllers/**
-      - test/robot-tests/**
+  workflow_call:
+    secrets:
+      AWS_S3_ACCESS_KEY_ID:
+        required: true
+      AWS_S3_ACCESS_KEY_SECRET:
+        required: true
   workflow_dispatch: {}
 
 permissions:
@@ -36,14 +14,8 @@ permissions:
 
 jobs:
   Wait-for-images:
-    if: |
-      (
-        github.event_name != 'pull_request' || (
-          github.event.pull_request.user.login != 'dependabot[bot]' &&
-          github.event.pull_request.user.login != 'renovate[bot]' &&
-          github.event.pull_request.head.repo.full_name == github.repository
-        )
-      )
+    # Automatic runs already depend on the image jobs in build.yaml.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     outputs:
       conclusion: ${{ steps.wait.outputs.conclusion }}
@@ -57,12 +29,9 @@ jobs:
 
   Monitoring-Pipeline:
     needs: [Wait-for-images]
-    if: |
-      needs.Wait-for-images.outputs.conclusion == 'success' &&
-        (
-          github.event.pull_request.user.login != 'dependabot[bot]' &&
-          github.event.pull_request.user.login != 'renovate[bot]'
-        )
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'workflow_dispatch' || needs.Wait-for-images.outputs.conclusion == 'success')
     uses: netcracker/qubership-test-pipelines/.github/workflows/monitoring.yaml@47f21b45831991a2bf46eb82db1da26e6b748761 # v1.21.2
     with:
       service_branch: ${{ github.sha }}

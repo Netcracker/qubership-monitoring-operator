@@ -1,0 +1,107 @@
+//go:build envtest
+
+package envtests
+
+import (
+	"context"
+
+	mon "github.com/Netcracker/qubership-monitoring-operator/api/v1"
+	"github.com/Netcracker/qubership-monitoring-operator/controllers"
+	nle "github.com/Netcracker/qubership-monitoring-operator/controllers/networklatencyexporter"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	prom "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
+	apps "k8s.io/api/apps/v1"
+	core "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/scheme"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+var _ = Describe("Network Latency Exporter", func() {
+	It("reconciles an independent workload, preserves API defaults and removes only owned resources", func() {
+		ctx := context.Background()
+		ns := &core.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "latency-"}}
+		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, ns)).To(Succeed()) })
+		pm := &mon.PlatformMonitoring{ObjectMeta: metav1.ObjectMeta{Name: "platformmonitoring", Namespace: ns.Name}}
+		pm.Spec.NetworkLatencyExporter = &mon.NetworkLatencyExporter{Install: true, Image: "test/latency:1", ServiceMonitor: &mon.NetworkLatencyServiceMonitor{Enabled: true}}
+		Expect(k8sClient.Create(ctx, pm)).To(Succeed())
+		Expect(pm.Spec.NetworkLatencyExporter.PacketsNum).To(Equal(int32(10)))
+		key := client.ObjectKeyFromObject(pm)
+		child := client.ObjectKey{Name: "network-latency-exporter", Namespace: ns.Name}
+		ds := &apps.DaemonSet{}
+		svc := &core.Service{}
+		sm := &prom.ServiceMonitor{}
+		sa := &core.ServiceAccount{}
+		r := &controllers.PlatformMonitoringReconciler{Client: k8sClient, Scheme: scheme.Scheme, DiscoveryClient: discoveryClient, Config: cfg}
+		run := func() {
+			result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			if pm.Spec.NetworkLatencyExporter != nil && !pm.Spec.NetworkLatencyExporter.Paused {
+				Expect(result.RequeueAfter.Seconds()).To(Equal(10.0))
+			}
+			pm = &mon.PlatformMonitoring{}
+			Expect(k8sClient.Get(ctx, key, pm)).To(Succeed())
+		}
+		run()
+		Expect(pm.Status.Conditions).To(ContainElement(HaveField("Reason", nle.Reason)))
+		children := []client.Object{sa, svc, sm, ds}
+		versions := func() []string {
+			var result []string
+			for _, o := range children {
+				Expect(k8sClient.Get(ctx, child, o)).To(Succeed())
+				Expect(metav1.IsControlledBy(o, pm)).To(BeTrue())
+				result = append(result, o.GetResourceVersion())
+			}
+			return result
+		}
+		before := versions()
+		run()
+		Expect(versions()).To(Equal(before))
+		ip := svc.Spec.ClusterIP
+		sm.Labels["release"] = "review-prom"
+		Expect(k8sClient.Update(ctx, sm)).To(Succeed())
+		run()
+		versions()
+		Expect(sm.Labels).To(HaveKeyWithValue("release", "review-prom"))
+		pm.Spec.NetworkLatencyExporter.Paused = true
+		Expect(k8sClient.Update(ctx, pm)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, sm)).To(Succeed())
+		run()
+		Expect(k8sClient.Get(ctx, child, sm)).To(MatchError(ContainSubstring("not found")))
+		pm.Spec.NetworkLatencyExporter.Paused = false
+		pm.Spec.NetworkLatencyExporter.PacketsNum = 17
+		Expect(k8sClient.Update(ctx, pm)).To(Succeed())
+		svc.Spec.Type = core.ServiceTypeNodePort
+		svc.Spec.Selector = map[string]string{"wrong": "true"}
+		Expect(k8sClient.Update(ctx, svc)).To(Succeed())
+		run()
+		versions()
+		Expect(svc.Spec.ClusterIP).To(Equal(ip))
+		Expect(svc.Spec.Type).To(Equal(core.ServiceTypeClusterIP))
+		Expect(svc.Spec.Ports[0].NodePort).To(BeZero())
+		Expect(svc.Spec.Selector).To(HaveKeyWithValue("app.kubernetes.io/name", child.Name))
+		Expect(ds.Spec.Template.Spec.Containers[0].Env).To(ContainElement(core.EnvVar{Name: "PACKETS_NUM", Value: "17"}))
+		external := &core.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "outside", Namespace: ns.Name}}
+		Expect(k8sClient.Create(ctx, external)).To(Succeed())
+		create := false
+		pm.Spec.NetworkLatencyExporter.CreateServiceAccount = &create
+		pm.Spec.NetworkLatencyExporter.ServiceAccountName = external.Name
+		pm.Spec.NetworkLatencyExporter.ServiceMonitor.Enabled = false
+		Expect(k8sClient.Update(ctx, pm)).To(Succeed())
+		run()
+		Expect(k8sClient.Get(ctx, child, ds)).To(Succeed())
+		Expect(ds.Spec.Template.Spec.ServiceAccountName).To(Equal(external.Name))
+		Expect(k8sClient.Get(ctx, child, sm)).To(MatchError(ContainSubstring("not found")))
+		Expect(k8sClient.Get(ctx, child, sa)).To(MatchError(ContainSubstring("not found")))
+		pm.Spec.NetworkLatencyExporter = nil
+		Expect(k8sClient.Update(ctx, pm)).To(Succeed())
+		run()
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(external), external)).To(Succeed())
+		for _, o := range children {
+			Expect(k8sClient.Get(ctx, child, o)).To(MatchError(ContainSubstring("not found")))
+		}
+	})
+})

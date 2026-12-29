@@ -1,10 +1,10 @@
-{{- if .Values.install }}
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ .Values.name }}
+  name: {{ include "network-latency-exporter.name" . }}
   labels:
-    {{- include "monitoring.labels" . | nindent 4 }}
+    app.kubernetes.io/name: {{ include "network-latency-exporter.name" . }}
+    app.kubernetes.io/component: monitoring
 spec:
   type: ClusterIP
   ports:
@@ -22,5 +22,4 @@ spec:
       targetPort: 9273
       protocol: TCP
   selector:
-    app.kubernetes.io/name: {{ .Values.name }}
-{{- end }}
+    app.kubernetes.io/name: {{ include "network-latency-exporter.name" . }}

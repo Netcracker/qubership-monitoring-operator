@@ -13,7 +13,7 @@ on:
         required: true
       dry-run:
         type: boolean
-        description: "Dry run"
+        description: "Check tag and configuration only. Use Build Artifacts to validate images without publishing."
         required: false
         default: true
       path-to-chart:
@@ -54,33 +54,15 @@ jobs:
 
       - name: Load Docker Configuration
         id: load_component
-        run: |
-          verify=$(cat "$GITHUB_WORKSPACE/.github/docker-release-config.json" | jq '
-          def verify_structure:
-          .components as $components
-          | .platforms as $platforms
-          | ($components | type == "array")
-          and (all($components[]; has("name") and has("file") and has("context")))
-          and ($platforms | type == "string");
-          verify_structure
-          | if . then true else false end
-          ')
-          if [ ${verify} == 'true' ]; then
-            echo "✅ $GITHUB_WORKSPACE/.github/docker-release--config.json file is valid"
-            components=$(jq -c ".components" "$GITHUB_WORKSPACE/.github/docker-release-config.json")
-            platforms=$(jq -c ".platforms" "$GITHUB_WORKSPACE/.github/docker-release-config.json")
-          else
-            echo "❗ $GITHUB_WORKSPACE/.github/docker-release-config.json file is invalid"
-            echo "❗ $GITHUB_WORKSPACE/.github/docker-release-config.json file is invalid" >> $GITHUB_STEP_SUMMARY
-            exit 1
-          fi
-          echo "components=${components}" >> $GITHUB_OUTPUT
-          echo "platforms=${platforms}" >> $GITHUB_OUTPUT
+        run: python3 tools/ci_changes.py --release >> "$GITHUB_OUTPUT"
 
   prepare-chart-and-tag:
+    if: >-
+      !inputs.dry-run &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
     permissions:
       contents: write
-    needs: [ check-tag ]
+    needs: [ check-tag, load-docker-build-components ]
     runs-on: ubuntu-latest
     steps:
       - name: Change Chart Version Action
@@ -134,7 +116,8 @@ jobs:
           download-artifact: false
           dry-run: ${{ inputs.dry-run }}
           component: ${{ toJson(matrix.component) }}
-          platforms: ${{ needs.load-docker-build-components.outputs.platforms }}
+          # Keep the JSON string previously passed by jq -c to docker-action.
+          platforms: ${{ toJSON(needs.load-docker-build-components.outputs.platforms) }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
 

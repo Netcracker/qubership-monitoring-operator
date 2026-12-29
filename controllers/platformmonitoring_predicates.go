@@ -4,6 +4,7 @@ import (
 	"reflect"
 
 	monv1 "github.com/Netcracker/qubership-monitoring-operator/api/v1"
+	"github.com/Netcracker/qubership-monitoring-operator/controllers/networklatencyexporter"
 	"github.com/Netcracker/qubership-monitoring-operator/controllers/utils"
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -39,7 +40,7 @@ func platformMonitoringPredicate() predicate.Predicate {
 
 // ownedChildPredicate enqueues an owned child on create, confirmed delete, a
 // generation or label change, or a body change while generation stays 0.
-// Status, resourceVersion, and managedFields do not enqueue.
+// Only readiness transitions of managed latency DaemonSets enqueue on status changes.
 func ownedChildPredicate() predicate.Predicate {
 	return predicate.Funcs{
 		CreateFunc: func(e event.CreateEvent) bool { return true },
@@ -52,6 +53,9 @@ func ownedChildPredicate() predicate.Predicate {
 				return true
 			}
 			if !labels.Equals(e.ObjectOld.GetLabels(), e.ObjectNew.GetLabels()) {
+				return true
+			}
+			if networklatencyexporter.ReadinessChanged(e.ObjectOld, e.ObjectNew) {
 				return true
 			}
 			if e.ObjectOld.GetGeneration() != 0 {

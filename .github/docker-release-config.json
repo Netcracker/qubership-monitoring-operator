@@ -3,17 +3,44 @@
         {
             "name": "qubership-monitoring-operator",
             "file": "cmd/operator/Dockerfile",
-            "context": "."
+            "context": ".",
+            "description": "Qubership Monitoring Operator image",
+            "scope": "operator",
+            "release": true
         },
         {
             "name": "qubership-monitoring-transfer",
             "file": "docker-transfer/Dockerfile",
-            "context": "."
+            "context": ".",
+            "description": "Qubership Monitoring documentation and helm charts image",
+            "scope": "transfer",
+            "release": true
         },
         {
             "name": "qubership-monitoring-int-tests",
-            "file": "test/robot-tests/Dockerfile ",
-            "context": "test/robot-tests"
+            "file": "test/robot-tests/Dockerfile",
+            "context": "test/robot-tests",
+            "description": "Qubership Monitoring integration tests image",
+            "scope": "operator",
+            "release": true
+        },
+        {
+            "name": "qubership-etcd-certs-to-secret",
+            "file": "cmd/etcd-certs-to-secret/Dockerfile",
+            "context": ".",
+            "scope": "operator",
+            "release": false
+        },
+        {
+            "name": "qubership-network-latency-exporter",
+            "file": "components/network-latency-exporter/Dockerfile",
+            "context": "components/network-latency-exporter",
+            "scope": "network-latency-exporter",
+            "release": false,
+            "chart": "charts/network-latency-exporter",
+            "sonar": "NETWORK_LATENCY_EXPORTER_SONAR_PROJECT_KEY",
+            "integration": "test/component/network-latency-exporter.py",
+            "description": "Qubership Network Latency Exporter"
         }
     ],
     "platforms": "linux/amd64,linux/arm64"

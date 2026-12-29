@@ -5,116 +5,85 @@ on:
   release:
     types: [created]
   push:
-    branches:
-    - main
-    tags:
-    - 'v*'
-    paths:
-    - '**'
-    - '!.github/**'
-    - '.github/workflows/integration-tests.yaml'
-    - '.github/workflows/build.yaml'
-    - '!CODE-OF-CONDUCT.md'
-    - '!CONTRIBUTING.md'
-    - '!LICENSE'
-    - '!README.md'
-    - '!SECURITY.md'
+    branches: ['**']
+    tags: ['v*', '*/v*']
   pull_request:
-    branches:
-    - '**'
   workflow_dispatch:
     inputs:
       tags:
-        required: false
         type: string
         default: ''
-        description: 'Tags'
+        description: 'Accepted for compatibility. Manual builds never publish tags.'
       dry-run:
-        required: true
         type: boolean
-        default: false
-        description: 'Dry run'
+        default: true
+        description: 'Accepted for compatibility. Manual builds always run without publishing.'
+
+permissions:
+  contents: read
 
 concurrency:
-  # On main/release, we don't want any jobs cancelled so the sha is used to name the group
-  # On PR branches, we cancel the job if new commits are pushed
-  # More info: https://stackoverflow.com/a/68422069/253468
-  group: ${{ github.ref == 'refs/heads/main' && format('ci-main-{0}', github.sha) || format('ci-main-{0}', github.ref) }}
+  # Manual runs and releases must never cancel push checks or image publication.
+  group: ci-${{ github.event_name }}-${{ (github.ref == 'refs/heads/main' || github.ref_type == 'tag') && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
   changes:
-    name: Detect build changes
+    if: >-
+      !github.event.deleted && (github.event_name != 'release' ||
+      (startsWith(github.event.release.tag_name, 'v') && !contains(github.event.release.tag_name, '/')))
+    name: Select checks and images
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      pull-requests: read
     outputs:
-      build: ${{ steps.filter.outputs.build }}
+      go: ${{ steps.filter.outputs.go }}
+      modules: ${{ steps.filter.outputs.modules }}
+      component_tests: ${{ steps.filter.outputs.component_tests }}
+      component_publish: ${{ steps.filter.outputs.component_publish }}
+      charts: ${{ steps.filter.outputs.charts }}
+      standalone: ${{ steps.filter.outputs.standalone }}
+      integration: ${{ steps.filter.outputs.integration }}
+      platforms: ${{ steps.filter.outputs.platforms }}
+      images: ${{ steps.filter.outputs.images }}
+      publish: ${{ steps.filter.outputs.publish }}
     steps:
     - name: Checkout
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         fetch-depth: 0
         persist-credentials: false
-    - name: Match changed files against the build paths
+    - name: Test change selection
+      run: python3 -m unittest tools.test_ci_changes
+    - name: Look for an open PR covering this branch push
+      if: github.event_name == 'push' && github.ref_type == 'branch' && github.ref != 'refs/heads/main'
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        if heads=$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open \
+          -f head="$GITHUB_REPOSITORY_OWNER:$GITHUB_REF_NAME" --jq '.[].head.sha'); then
+          if grep -Fxq "$GITHUB_SHA" <<< "$heads"; then
+            echo "OPEN_PR_HEAD=$GITHUB_SHA" >> "$GITHUB_ENV"
+          fi
+        else
+          echo "::warning::Could not determine PR coverage. Running branch checks."
+        fi
+    - name: Select matrices
       id: filter
       env:
-        BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-      run: |
-        set -euo pipefail
-
-        if [[ "${GITHUB_EVENT_NAME}" != 'pull_request' ]]; then
-          echo 'build=true' >> "${GITHUB_OUTPUT}"
-          exit 0
-        fi
-
-        # Capture git diff before iterating so a failed listing cannot yield build=false.
-        changed="$(git diff --no-renames --name-only "${BASE_SHA}...${HEAD_SHA}")"
-        echo "Changed files:"
-        printf '%s\n' "${changed}"
-
-        build=false
-        while IFS= read -r file; do
-          case "${file}" in
-            .github/workflows/build.yaml|.github/workflows/integration-tests.yaml|docs|docs/*|.dockerignore)
-              build=true
-              break
-              ;;
-            .github/*|CODE-OF-CONDUCT.md|CONTRIBUTING.md|LICENSE|README.md|SECURITY.md)
-              ;;
-            *)
-              build=true
-              break
-              ;;
-          esac
-        done <<< "${changed}"
-        echo "build=${build}" >> "${GITHUB_OUTPUT}"
+        PUBLISH_COMPONENTS: ${{ vars.PUBLISH_COMPONENTS }}
+      run: python3 tools/ci_changes.py >> "$GITHUB_OUTPUT"
 
   multiplatform_build:
     needs: [changes]
-    if: github.event_name == 'pull_request' && needs.changes.outputs.build == 'true'
+    if: needs.changes.outputs.images != '[]'
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        component:
-        - name: qubership-monitoring-operator
-          description: Qubership Monitoring Operator image
-          file: cmd/operator/Dockerfile
-          context: .
-        - name: qubership-etcd-certs-to-secret
-          file: cmd/etcd-certs-to-secret/Dockerfile
-          context: .
-        - name: qubership-monitoring-transfer
-          description: Qubership Monitoring documentation and helm charts image
-          file: docker-transfer/Dockerfile
-          context: .
-        - name: qubership-monitoring-int-tests
-          description: Qubership Monitoring integration tests image
-          file: test/robot-tests/Dockerfile
-          context: test/robot-tests
+        component: ${{ fromJSON(needs.changes.outputs.images) }}
     runs-on: ubuntu-latest
     name: ${{ matrix.component.name }}
     timeout-minutes: 45
@@ -123,25 +92,19 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - name: Set up QEMU
-      uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
-    - name: Set up Docker Buildx
-      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-    - name: Build
-      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+    - uses: ./.github/actions/build-image
       with:
-        no-cache: true
         context: ${{ matrix.component.context }}
         file: ${{ matrix.component.file }}
-        platforms: linux/amd64,linux/arm64
-        push: false
-        provenance: false
+        platforms: ${{ needs.changes.outputs.platforms }}
 
   multiplatform_publish:
     needs: [changes]
     if: >-
-      github.event_name != 'pull_request' &&
-      needs.changes.outputs.build == 'true' &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+       (github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v'))) &&
+      needs.changes.outputs.publish != '[]' &&
       github.actor != 'dependabot[bot]' &&
       github.actor != 'renovate[bot]'
     permissions:
@@ -150,22 +113,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component:
-        - name: qubership-monitoring-operator
-          description: Qubership Monitoring Operator image
-          file: cmd/operator/Dockerfile
-          context: .
-        - name: qubership-etcd-certs-to-secret
-          file: cmd/etcd-certs-to-secret/Dockerfile
-          context: .
-        - name: qubership-monitoring-transfer
-          description: Qubership Monitoring documentation and helm charts image
-          file: docker-transfer/Dockerfile
-          context: .
-        - name: qubership-monitoring-int-tests
-          description: Qubership Monitoring integration tests image
-          file: test/robot-tests/Dockerfile
-          context: test/robot-tests
+        component: ${{ fromJSON(needs.changes.outputs.publish) }}
     runs-on: ubuntu-latest
     name: Publish ${{ matrix.component.name }}
     timeout-minutes: 45
@@ -176,11 +124,9 @@ jobs:
         persist-credentials: false
     - name: Set image name
       run: |
-        OWNER="${{ github.repository_owner }}"
-        OWNER=$(echo "${OWNER,,}" | sed -E 's/[^a-z0-9._-]+/-/g')
-        echo "FULL_IMAGE_NAME=ghcr.io/${OWNER}/${{ matrix.component.name }}" >>${GITHUB_ENV}
+        echo "FULL_IMAGE_NAME=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${IMAGE_NAME}" >> "$GITHUB_ENV"
       env:
-        IMAGE_NAME: '${{ github.repository }}'
+        IMAGE_NAME: ${{ matrix.component.name }}
     - name: Docker meta
       id: meta
       uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
@@ -198,25 +144,18 @@ jobs:
           org.opencontainers.image.description=${{ matrix.component.description }}
         annotations: |
           org.opencontainers.image.description=${{ matrix.component.description }}
-    - name: Set up QEMU
-      uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
-    - name: Set up Docker Buildx
-      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
     - name: Login to GHCR
       uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
       with:
         registry: ghcr.io
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
-    - name: Build and push
-      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+    - uses: ./.github/actions/build-image
       with:
-        no-cache: true
         context: ${{ matrix.component.context }}
         file: ${{ matrix.component.file }}
-        platforms: linux/amd64,linux/arm64
-        push: true
-        provenance: false
+        platforms: ${{ needs.changes.outputs.platforms }}
+        push: 'true'
         tags: ${{ steps.meta.outputs.tags }}
         labels: ${{ steps.meta.outputs.labels }}
 
@@ -231,5 +170,183 @@ jobs:
     - name: Require the expected build result
       if: >-
         needs.changes.result != 'success' ||
-        (needs.changes.outputs.build != 'false' && needs.multiplatform_build.result != 'success')
+        (needs.changes.outputs.images != '[]' && needs.multiplatform_build.result != 'success')
       run: exit 1
+
+  go-tests:
+    needs: changes
+    if: >-
+      (github.event_name == 'pull_request' || github.event_name == 'push') &&
+      (needs.changes.outputs.go == 'true' || needs.changes.outputs.modules != '[]')
+    uses: ./.github/workflows/test-sonar-go-coverage.yaml
+    with:
+      go: ${{ fromJSON(needs.changes.outputs.go) }}
+      modules: ${{ needs.changes.outputs.modules }}
+    secrets:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+    permissions:
+      contents: read
+      pull-requests: write
+      packages: write
+
+  ci-gate:
+    name: CI Gate
+    needs: [changes, go-tests, component-tests]
+    # Runs even when a dependency does not succeed, so the check resolves instead of being skipped.
+    if: always() && !github.event.deleted && (github.event_name == 'pull_request' || github.event_name == 'push')
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require the expected Go validation results
+        if: >-
+          needs.changes.result != 'success' ||
+          (needs.changes.outputs.component_tests != '[]' && needs.component-tests.result != 'success') ||
+          ((needs.changes.outputs.go != 'false' || needs.changes.outputs.modules != '[]') &&
+           needs.go-tests.result != 'success')
+        run: exit 1
+
+  chart-tests:
+    needs: changes
+    if: >-
+      (github.event_name == 'pull_request' || (github.event_name == 'push' && (github.ref_type == 'branch' || contains(github.ref_name, '/v')))) &&
+      (needs.changes.outputs.charts == 'true' || needs.changes.outputs.standalone != '[]')
+    uses: ./.github/workflows/chart-test-linter.yaml
+    with:
+      charts: ${{ fromJSON(needs.changes.outputs.charts) }}
+      standalone: ${{ needs.changes.outputs.standalone }}
+
+  chart-gate:
+    name: Chart Gate
+    needs: [changes, chart-tests]
+    # Runs even when a dependency does not succeed, so the check resolves instead of being skipped.
+    if: always() && !github.event.deleted && (github.event_name == 'pull_request' || (github.event_name == 'push' && (github.ref_type == 'branch' || contains(github.ref_name, '/v'))))
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require the expected chart validation result
+        if: >-
+          needs.changes.result != 'success' ||
+          ((needs.changes.outputs.charts != 'false' || needs.changes.outputs.standalone != '[]') &&
+           needs.chart-tests.result != 'success')
+        run: exit 1
+
+  integration:
+    needs: [changes, multiplatform_build, multiplatform_publish]
+    if: >-
+      !cancelled() && needs.changes.result == 'success' &&
+      needs.changes.outputs.integration == 'true' &&
+      (needs.changes.outputs.images == '[]' || needs.multiplatform_build.result == 'success') &&
+      (needs.changes.outputs.publish == '[]' || needs.multiplatform_publish.result == 'success') &&
+      ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) ||
+       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.user.login != 'dependabot[bot]' && github.event.pull_request.user.login != 'renovate[bot]'))
+    uses: ./.github/workflows/integration-tests.yaml
+    secrets:
+      AWS_S3_ACCESS_KEY_ID: ${{ secrets.AWS_S3_ACCESS_KEY_ID }}
+      AWS_S3_ACCESS_KEY_SECRET: ${{ secrets.AWS_S3_ACCESS_KEY_SECRET }}
+
+  component-tests:
+    needs: changes
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'pull_request') &&
+      needs.changes.outputs.component_tests != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        component: ${{ fromJSON(needs.changes.outputs.component_tests) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and test both images in Kind
+        env:
+          COMPONENT_FILE: ${{ matrix.component.file }}
+          COMPONENT_CONTEXT: ${{ matrix.component.context }}
+          TEST: ${{ matrix.component.integration }}
+        run: |
+          docker build -f cmd/operator/Dockerfile -t operator:ci .
+          docker build -f "$COMPONENT_FILE" -t component:ci "$COMPONENT_CONTEXT"
+          go install sigs.k8s.io/kind@v0.30.0
+          kind="$(go env GOPATH)/bin/kind"
+          "$kind" create cluster --wait 120s
+          "$kind" load docker-image operator:ci component:ci
+          kubectl apply --server-side -f charts/qubership-monitoring-crds/crds/
+          python3 "$TEST" operator:ci component:ci
+
+  publish-component:
+    needs: [changes, multiplatform_build, ci-gate, chart-gate]
+    if: >-
+      github.event_name == 'push' && github.repository == 'Netcracker/qubership-monitoring-operator' &&
+      (github.ref == 'refs/heads/main' || github.ref_type == 'tag') &&
+      needs.changes.outputs.component_publish != '[]'
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    concurrency:
+      group: publish-${{ matrix.component.name }}-${{ matrix.component.version }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        component: ${{ fromJSON(needs.changes.outputs.component_publish) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check that the component is still current on main
+        if: github.ref == 'refs/heads/main'
+        id: freshness
+        env:
+          MODULE: ${{ matrix.component.scope }}
+        run: |
+          git fetch --no-tags --depth=1 origin refs/heads/main
+          python3 tools/ci_changes.py --check-current "$MODULE" >> "$GITHUB_OUTPUT"
+      - name: Refuse to replace an existing component version
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE: ${{ matrix.component.name }}
+          VERSION: ${{ matrix.component.version }}
+        run: |
+          gh api --paginate "/orgs/netcracker/packages/container/$PACKAGE/versions?per_page=100" \
+            --jq '.[].metadata.container.tags[]' > "$RUNNER_TEMP/tags"
+          if grep -Fxq "$VERSION" "$RUNNER_TEMP/tags"; then
+            echo "::error::Version $VERSION already exists for $PACKAGE"
+            exit 1
+          fi
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        if: github.ref_type == 'tag' || steps.freshness.outputs.current == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: ./.github/actions/build-image
+        if: github.ref_type == 'tag' || steps.freshness.outputs.current == 'true'
+        with:
+          context: ${{ matrix.component.context }}
+          file: ${{ matrix.component.file }}
+          platforms: ${{ needs.changes.outputs.platforms }}
+          push: 'true'
+          tags: |
+            ghcr.io/netcracker/${{ matrix.component.name }}:${{ matrix.component.version }}
+            ${{ github.ref == 'refs/heads/main' && format('ghcr.io/netcracker/{0}:latest', matrix.component.name) || '' }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ matrix.component.version }}
+
+  component-release:
+    needs: publish-component
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Release the published component without changing the latest operator release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false --title "$GITHUB_REF_NAME" --notes "Built from $GITHUB_SHA"
