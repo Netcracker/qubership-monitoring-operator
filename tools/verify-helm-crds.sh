@@ -271,7 +271,7 @@ helm template monitoring "${chart_dir}" \
     >"${rendered_manifest}"
 
 expected_images=(
-    "docker.io/grafana/grafana:13.3.2"
+    "docker.io/grafana/grafana:13.4.0"
     "docker.io/prom/alertmanager:v0.35.1"
     "docker.io/prom/prometheus:v3.16.0"
     "docker.io/victoriametrics/operator:v0.75.1"
