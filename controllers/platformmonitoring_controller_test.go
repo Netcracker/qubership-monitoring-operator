@@ -11,12 +11,14 @@ import (
 
 	monv1 "github.com/Netcracker/qubership-monitoring-operator/api/v1"
 	"github.com/Netcracker/qubership-monitoring-operator/controllers/grafana"
+	"github.com/Netcracker/qubership-monitoring-operator/controllers/networklatencyexporter"
 	vmetricsv1b1 "github.com/VictoriaMetrics/operator/api/operator/v1beta1"
 	"github.com/go-logr/logr"
 	grafv1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
 	promv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	v1beta1ext "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1beta1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -627,4 +629,60 @@ func newStatusTestReconciler(
 			FakedServerVersion: &version.Info{Major: "1", Minor: "30"},
 		},
 	}, countingClient
+}
+
+func TestReconcileNetworkLatencyExporterLifecycle(t *testing.T) {
+	ctx := t.Context()
+	t.Setenv("NETWORK_LATENCY_EXPORTER_PRIVILEGED_SHA256", "")
+	t.Setenv("RECONCILIATION_INTERVAL", "3600")
+	pm := &monv1.PlatformMonitoring{
+		ObjectMeta: metav1.ObjectMeta{Name: "platformmonitoring", Namespace: "monitoring", UID: "monitoring-id", Generation: 1},
+		Spec: monv1.PlatformMonitoringSpec{NetworkLatencyExporter: &monv1.NetworkLatencyExporter{
+			Install: true, Name: "latency", Image: "example/latency:1",
+			ServiceMonitor: &monv1.NetworkLatencyServiceMonitor{Enabled: true},
+		}},
+	}
+	r, c := newStatusTestReconciler(t, pm)
+	r.APIReader = c
+	r.DiscoveryClient.(*fake.FakeDiscovery).Resources = []*metav1.APIResourceList{{
+		GroupVersion: promv1.SchemeGroupVersion.String(),
+		APIResources: []metav1.APIResource{{Kind: "ServiceMonitor", Name: "servicemonitors"}},
+	}}
+	key := client.ObjectKeyFromObject(pm)
+	child := client.ObjectKey{Namespace: pm.Namespace, Name: "latency"}
+	reconcile := func(want string) {
+		t.Helper()
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+		require.NoError(t, err)
+		pm = &monv1.PlatformMonitoring{}
+		require.NoError(t, c.Get(ctx, key, pm))
+		_, condition := r.getCondition(pm, networklatencyexporter.Reason)
+		if want == "" {
+			require.Nil(t, condition)
+			return
+		}
+		require.NotNil(t, condition)
+		require.Equal(t, want, condition.Type, condition.Message)
+	}
+	reconcile("NoTargets")
+	ds := &appsv1.DaemonSet{}
+	require.NoError(t, c.Get(ctx, child, ds))
+	require.True(t, metav1.IsControlledBy(ds, pm))
+	ds.Status = appsv1.DaemonSetStatus{ObservedGeneration: ds.Generation, DesiredNumberScheduled: 1}
+	require.NoError(t, c.Status().Update(ctx, ds))
+	reconcile("Progressing")
+	require.NoError(t, c.Get(ctx, child, ds))
+	ds.Status.UpdatedNumberScheduled, ds.Status.NumberReady, ds.Status.NumberAvailable = 1, 1, 1
+	require.NoError(t, c.Status().Update(ctx, ds))
+	reconcile("Ready")
+	pm.Spec.NetworkLatencyExporter.Paused = true
+	require.NoError(t, c.Update(ctx, pm))
+	reconcile("Paused")
+	require.NoError(t, c.Get(ctx, child, ds))
+	pm.Spec.NetworkLatencyExporter = nil
+	require.NoError(t, c.Update(ctx, pm))
+	reconcile("")
+	for _, obj := range []client.Object{&appsv1.DaemonSet{}, &corev1.Service{}, &corev1.ServiceAccount{}, &promv1.ServiceMonitor{}} {
+		require.True(t, apierrors.IsNotFound(c.Get(ctx, child, obj)), "expected removal of %T", obj)
+	}
 }

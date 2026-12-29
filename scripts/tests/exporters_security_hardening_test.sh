@@ -237,7 +237,7 @@ done
 for platform in kubernetes openshift; do
     manifest="${render_dir}/${platform}/qubership-monitoring-operator/templates/operator/platformmonitoring.yaml"
     section="${render_dir}/${platform}-latency.yaml"
-    awk '/^  networkLatencyExporter:$/ { found=1; next } /^  [^ ]/ { found=0 } found' "${manifest}" > "${section}"
+    awk '/^  networkLatencyExporter:$/ { found=1; next } /^  [^ ]/ { found=0 } found' "${manifest}" >"${section}"
     assert_contains "${section}" "runAsNonRoot: true"
     assert_contains "${section}" "type: RuntimeDefault"
     if [[ "${platform}" == kubernetes ]]; then

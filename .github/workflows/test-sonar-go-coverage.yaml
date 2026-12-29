@@ -93,6 +93,18 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Measure CI change selection coverage
+        if: github.event_name == 'workflow_dispatch' || inputs.go
+        run: |
+          pipx run --spec coverage==7.10.7 coverage run --include=tools/ci_changes.py -m unittest tools.test_ci_changes
+          pipx run --spec coverage==7.10.7 coverage xml -o "$RUNNER_TEMP/ci-coverage.xml"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'workflow_dispatch' || inputs.go
+        with:
+          name: coverage-ci-python
+          path: ${{ runner.temp }}/ci-coverage.xml
+          if-no-files-found: error
+
       - name: Select all components on manual runs
         if: github.event_name == 'workflow_dispatch'
         id: all

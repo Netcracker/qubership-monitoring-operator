@@ -9,7 +9,7 @@ Add an entry to [the image registry](../.github/docker-release-config.json). Use
 `network-latency-exporter` entry as an example.
 
 | Field | Meaning |
-| --- | --- |
+| ----- | ------- |
 | `scope` | Directory name under `components/` and prefix for component Git tags |
 | `context` | Go module and Docker build context, `components/<scope>` |
 | `file` | Repository-relative Dockerfile path within that context |

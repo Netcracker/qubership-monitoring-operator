@@ -268,8 +268,10 @@ jobs:
         run: |
           docker build -f cmd/operator/Dockerfile -t operator:ci .
           docker build -f "$COMPONENT_FILE" -t component:ci "$COMPONENT_CONTEXT"
-          go install sigs.k8s.io/kind@v0.30.0
-          kind="$(go env GOPATH)/bin/kind"
+          kind="$RUNNER_TEMP/kind"
+          curl -fsSL --retry 3 https://github.com/kubernetes-sigs/kind/releases/download/v0.30.0/kind-linux-amd64 -o "$kind"
+          echo "517ab7fc89ddeed5fa65abf71530d90648d9638ef0c4cde22c2c11f8097b8889  $kind" | sha256sum --check
+          chmod +x "$kind"
           "$kind" create cluster --wait 120s
           "$kind" load docker-image operator:ci component:ci
           kubectl apply --server-side -f charts/qubership-monitoring-crds/crds/

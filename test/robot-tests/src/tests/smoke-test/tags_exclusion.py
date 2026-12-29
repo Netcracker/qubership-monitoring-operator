@@ -4,6 +4,7 @@ non_operator_managed = ['BLACKBOX-EXPORTER', 'CERT-EXPORTER', 'CLOUDWATCH-EXPORT
                         'PROMETHEUS-ADAPTER-OPERATOR', 'PROMITOR-AGENT-SCRAPER',
                         'PROMXY', 'VERSION-EXPORTER', 'GRAFANA', 'JSON-EXPORTER']
 
+
 def check_that_parameters_are_presented(environ) -> list:
     exclude_tags = [
         variable.lower() for variable in non_operator_managed

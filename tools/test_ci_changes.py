@@ -10,10 +10,21 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from tools.ci_changes import (
-    ALL, MODULES, checks, component_is_current, component_publications, images, load_config, main, matrices,
-    release_images, select,
+    ALL,
+    MODULES,
+    checks,
+    component_is_current,
+    component_publications,
+    images,
+    load_config,
+    main,
+    matrices,
+    release_images,
+    select,
 )
 
+BASE = "a" * 40
+HEAD = "b" * 40
 NLE = "network-latency-exporter"
 COMPONENT = "components/" + NLE
 
@@ -42,25 +53,25 @@ class ChangeTests(unittest.TestCase):
     def test_move_between_projects(self, run):
         run.return_value.returncode = 0
         run.return_value.stdout = b"cmd/old.go\0" + COMPONENT.encode() + b"/cmd/new\nfile.go\0"
-        event = {"pull_request": {"base": {"sha": "abc"}, "head": {"sha": "def"}}}
+        event = {"pull_request": {"base": {"sha": BASE}, "head": {"sha": HEAD}}}
         selected, publish, integration = select("pull_request", event)
         self.assertFalse(publish)
         self.assertTrue(integration)
         self.assertIn("--no-renames", run.call_args.args[0])
-        self.assertIn("abc...def", run.call_args.args[0])
+        self.assertIn(f"{BASE}...{HEAD}", run.call_args.args[0])
         self.assertEqual(selected, {"go", "operator", NLE})
 
     @patch("tools.ci_changes.subprocess.run")
     def test_unavailable_push_base(self, run):
         run.return_value.returncode = 128
-        event = {"ref": "refs/heads/topic", "before": "abc", "after": "def"}
+        event = {"ref": "refs/heads/topic", "before": BASE, "after": HEAD}
         self.assertEqual(select("push", event), (ALL, set(), False))
-        self.assertIn("abc..def", run.call_args.args[0])
+        self.assertIn(f"{BASE}..{HEAD}", run.call_args.args[0])
 
     @patch("tools.ci_changes.subprocess.run")
     def test_integration_paths(self, run):
         run.return_value.returncode = 0
-        event = {"ref": "refs/heads/main", "before": "abc", "after": "def"}
+        event = {"ref": "refs/heads/main", "before": BASE, "after": HEAD}
         for path, expected in {
             ".github/workflows/integration-tests.yaml": True,
             ".github/expected-vm-cr-statuses.json": True,
@@ -97,6 +108,23 @@ class ChangeTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     load_config()
 
+    def test_reject_invalid_component_config(self):
+        for changes in [
+            {"scope": "go"},
+            {"release": True},
+            {"sonar": "invalid-key"},
+            {"chart": "charts/missing"},
+            {"chart": "charts/./" + NLE},
+            {"integration": "test/component/other.py"},
+            {"file": "cmd/operator/Dockerfile"},
+        ]:
+            config = load_config()
+            component = next(item for item in config["components"] if item["scope"] == NLE)
+            component.update(changes)
+            with self.subTest(changes=changes), patch.object(Path, "read_bytes", return_value=json.dumps(config)):
+                with self.assertRaises(ValueError):
+                    load_config()
+
     def test_manual_release_is_a_subset_of_automatic_publication(self):
         config = load_config()
         release = release_images(config)
@@ -114,7 +142,7 @@ class ChangeTests(unittest.TestCase):
         run.return_value.returncode = 0
         with TemporaryDirectory() as directory:
             event = Path(directory) / "event.json"
-            event.write_text(json.dumps({"ref": "refs/heads/main", "before": "abc", "after": "def"}))
+            event.write_text(json.dumps({"ref": "refs/heads/main", "before": BASE, "after": HEAD}))
             for actor, paths, builds, published in [
                 ("dev", [f"{COMPONENT}/go.sum"], {NLE}, set()),
                 ("dev", ["cmd/operator/main.go", f"{COMPONENT}/go.sum"], {NLE}, {"operator"}),
@@ -141,7 +169,7 @@ class ChangeTests(unittest.TestCase):
     @patch("tools.ci_changes.subprocess.run")
     def test_publication_is_separate_from_validation(self, run):
         run.return_value.returncode = 0
-        event = {"ref": "refs/heads/main", "before": "abc", "after": "def"}
+        event = {"ref": "refs/heads/main", "before": BASE, "after": HEAD}
         for path, expected in {
             ".github/workflows/link-checker.yaml": set(),
             "docs/installation.md": {"transfer"},
@@ -186,7 +214,7 @@ class ChangeTests(unittest.TestCase):
 
     @patch("tools.ci_changes.subprocess.run")
     def test_no_component_push_on_fallback_or_shared_changes(self, run):
-        payload = {"ref": "refs/heads/main", "before": "abc", "after": "def"}
+        payload = {"ref": "refs/heads/main", "before": BASE, "after": HEAD}
         for code, paths in [(128, b""), (0, b""), (0, b"unknown\0"), (0, b".github/workflows/build.yaml\0")]:
             run.return_value.returncode, run.return_value.stdout = code, paths
             selected, candidates, _ = select("push", payload)
@@ -241,12 +269,19 @@ class ChangeTests(unittest.TestCase):
     def test_only_skip_branch_push_covered_by_matching_pr(self, run):
         run.return_value.returncode = 0
         run.return_value.stdout = f"{COMPONENT}/cmd/main.go\0".encode()
-        event = {"ref": "refs/heads/topic", "before": "abc", "after": "def"}
-        self.assertEqual(select("push", event, "def"), (set(), set(), False))
+        event = {"ref": "refs/heads/topic", "before": BASE, "after": HEAD}
+        self.assertEqual(select("push", event, HEAD), (set(), set(), False))
         run.assert_not_called()
         for sha in ["", "old"]:
             self.assertEqual(select("push", event, sha)[0], {NLE})
         event["ref"] = "refs/heads/main"
-        self.assertEqual(select("push", event, "def")[1], {NLE})
-        pr = {"pull_request": {"base": {"sha": "abc"}, "head": {"sha": "def"}}}
-        self.assertEqual(select("pull_request", pr, "def")[0], {NLE})
+        self.assertEqual(select("push", event, HEAD)[1], {NLE})
+        pr = {"pull_request": {"base": {"sha": BASE}, "head": {"sha": HEAD}}}
+        self.assertEqual(select("pull_request", pr, HEAD)[0], {NLE})
+
+    @patch("tools.ci_changes.subprocess.run")
+    def test_invalid_revision_never_reaches_git(self, run):
+        for invalid in ("--help", "HEAD", "0" * 39, "a" * 39 + "!", "1" * 41):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                select("push", {"ref": "refs/heads/main", "before": invalid, "after": HEAD})
+        run.assert_not_called()

@@ -25,14 +25,17 @@ jobs:
           cache-dependency-path: '**/go.sum'
       - name: Check every module against the repository license policy
         run: |
-          go install github.com/frapposelli/wwhrd@v0.4.0
+          archive="$RUNNER_TEMP/wwhrd.tar.gz"
+          curl -fsSL --retry 3 https://github.com/frapposelli/wwhrd/releases/download/v0.4.0/wwhrd_0.4.0_linux_amd64.tar.gz -o "$archive"
+          echo "59aa6f71c6d71f3780e76a8baaf8c1070dbd4c15b86cac6704e3e14da3d95af6  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" wwhrd
           git ls-files -z -- go.mod ':(glob)components/*/go.mod' > "$RUNNER_TEMP/modules"
           while IFS= read -r -d '' manifest; do
             echo "::group::License check for $manifest"
             (
               cd "$(dirname "$manifest")"
               go mod vendor
-              wwhrd check -f "$GITHUB_WORKSPACE/.wwhrd.yml" || echo "::warning::License check failed for $manifest"
+              "$RUNNER_TEMP/wwhrd" check -f "$GITHUB_WORKSPACE/.wwhrd.yml" || echo "::warning::License check failed for $manifest"
             )
             echo "::endgroup::"
           done < "$RUNNER_TEMP/modules"

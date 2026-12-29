@@ -123,6 +123,12 @@ def component_is_current(scope):
     return not any(scope in checks(os.fsdecode(path)) for path in paths.split(b"\0") if path)
 
 
+def commit_id(value):
+    if not re.fullmatch(r"[0-9a-f]{40}", value):
+        raise ValueError("Expected a full Git commit SHA")
+    return bytes.fromhex(value).hex()
+
+
 def select(event, payload, pr_head=""):
     if event == "push" and payload.get("deleted"):
         return set(), set(), False
@@ -139,18 +145,18 @@ def select(event, payload, pr_head=""):
         return STACK, {"operator", "transfer"}, event == "push"
     if event == "pull_request":
         pr = payload["pull_request"]
-        revision = pr["base"]["sha"] + "..." + pr["head"]["sha"]
+        revision = commit_id(pr["base"]["sha"]) + "..." + commit_id(pr["head"]["sha"])
     elif event == "push" and payload["ref"].startswith("refs/heads/"):
         # Never skip main, tags, or the PR itself. A stale or missing API response runs normal CI.
         if payload["ref"] != "refs/heads/main" and pr_head and pr_head == payload["after"]:
             return set(), set(), False
-        revision = payload["before"] + ".." + payload["after"]
+        revision = commit_id(payload["before"]) + ".." + commit_id(payload["after"])
     else:
         return ALL, set(), False
 
     # A missing base (new branch or force push) requires full validation.
     diff = subprocess.run(
-        ["git", "diff", "--no-renames", "--name-only", "-z", revision, "--"],
+        ["git", "diff", "--no-renames", "--name-only", "-z", "--end-of-options", revision, "--"],
         stdout=subprocess.PIPE, check=False,
     )
     integration_allowed = event == "pull_request" or payload["ref"] == "refs/heads/main"

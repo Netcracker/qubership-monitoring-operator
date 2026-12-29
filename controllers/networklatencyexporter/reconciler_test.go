@@ -13,10 +13,15 @@ import (
 
 	mon "github.com/Netcracker/qubership-monitoring-operator/api/v1"
 	"github.com/Netcracker/qubership-monitoring-operator/controllers/utils"
+	prom "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
+	"github.com/stretchr/testify/require"
 	apps "k8s.io/api/apps/v1"
 	core "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	fakediscovery "k8s.io/client-go/discovery/fake"
+	ktesting "k8s.io/client-go/testing"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/yaml"
@@ -332,4 +337,49 @@ func TestObservedEmptyPool(t *testing.T) {
 	if noTargets(old) || !noTargets(ds) || ready(ds) || !ReadinessChanged(old, ds) {
 		t.Fatal("empty pool must settle only once observed")
 	}
+}
+
+func TestExternalAccountAndMonitorConflict(t *testing.T) {
+	ctx := t.Context()
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{mon.AddToScheme, core.AddToScheme, apps.AddToScheme, prom.AddToScheme} {
+		require.NoError(t, add(scheme))
+	}
+	pm := &mon.PlatformMonitoring{ObjectMeta: metav1.ObjectMeta{Name: "pm", Namespace: "monitoring", UID: "pm-id"}}
+	cfg := &mon.NetworkLatencyExporter{
+		Name: "latency", Image: "example/latency:1", Install: true, CreateServiceAccount: ptr.To(false),
+		ServiceMonitor: &mon.NetworkLatencyServiceMonitor{Enabled: true},
+	}
+	pm.Spec.NetworkLatencyExporter = cfg
+	c := fake.NewClientBuilder().WithScheme(scheme).Build()
+	dc := &fakediscovery.FakeDiscovery{Fake: &ktesting.Fake{}}
+	r := Reconciler{ComponentReconciler: &utils.ComponentReconciler{Client: c, Scheme: scheme, Dc: dc}, APIReader: c}
+	_, err := r.Run(ctx, pm)
+	require.ErrorContains(t, err, "ServiceMonitor API is not served")
+	dc.Resources = []*metav1.APIResourceList{{
+		GroupVersion: prom.SchemeGroupVersion.String(),
+		APIResources: []metav1.APIResource{{Kind: "ServiceMonitor", Name: "servicemonitors"}},
+	}}
+	_, err = r.Run(ctx, pm)
+	require.ErrorContains(t, err, `external ServiceAccount "default"`)
+	sa := &core.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: pm.Namespace}}
+	require.NoError(t, c.Create(ctx, sa))
+	_, err = r.Run(ctx, pm)
+	require.NoError(t, err)
+	cfg.Name = "replacement"
+	foreign := monitor(pm)
+	require.NoError(t, c.Create(ctx, foreign))
+	_, err = r.Run(ctx, pm)
+	require.Error(t, err)
+	workloads := &apps.DaemonSetList{}
+	require.NoError(t, c.List(ctx, workloads))
+	require.Len(t, workloads.Items, 1)
+	require.Equal(t, "latency", workloads.Items[0].Name)
+	require.Equal(t, "default", workloads.Items[0].Spec.Template.Spec.ServiceAccountName)
+	cfg.Install = false
+	state, err := r.Run(ctx, pm)
+	require.NoError(t, err)
+	require.Equal(t, "Disabled", state)
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(sa), &core.ServiceAccount{}))
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(foreign), &prom.ServiceMonitor{}))
 }
