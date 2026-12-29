@@ -26,7 +26,8 @@ jobs:
       - name: Check every module against the repository license policy
         run: |
           archive="$RUNNER_TEMP/wwhrd.tar.gz"
-          curl -fsSL --retry 3 https://github.com/frapposelli/wwhrd/releases/download/v0.4.0/wwhrd_0.4.0_linux_amd64.tar.gz -o "$archive"
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 \
+            https://github.com/frapposelli/wwhrd/releases/download/v0.4.0/wwhrd_0.4.0_linux_amd64.tar.gz -o "$archive"
           echo "59aa6f71c6d71f3780e76a8baaf8c1070dbd4c15b86cac6704e3e14da3d95af6  $archive" | sha256sum --check
           tar -xzf "$archive" -C "$RUNNER_TEMP" wwhrd
           git ls-files -z -- go.mod ':(glob)components/*/go.mod' > "$RUNNER_TEMP/modules"

@@ -269,7 +269,8 @@ jobs:
           docker build -f cmd/operator/Dockerfile -t operator:ci .
           docker build -f "$COMPONENT_FILE" -t component:ci "$COMPONENT_CONTEXT"
           kind="$RUNNER_TEMP/kind"
-          curl -fsSL --retry 3 https://github.com/kubernetes-sigs/kind/releases/download/v0.30.0/kind-linux-amd64 -o "$kind"
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 \
+            https://github.com/kubernetes-sigs/kind/releases/download/v0.30.0/kind-linux-amd64 -o "$kind"
           echo "517ab7fc89ddeed5fa65abf71530d90648d9638ef0c4cde22c2c11f8097b8889  $kind" | sha256sum --check
           chmod +x "$kind"
           "$kind" create cluster --wait 120s
