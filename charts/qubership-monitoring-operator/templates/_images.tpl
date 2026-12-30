@@ -46,7 +46,7 @@ Image can be found from:
     {{- printf "%s" .Values.grafana.image -}}
   {{- else -}}
     {{- /* # renovate: datasource=docker depName=grafana/grafana */ -}}
-    {{- print "docker.io/grafana/grafana:13.3.2" -}}
+    {{- print "docker.io/grafana/grafana:13.4.0" -}}
   {{- end -}}
 {{- end -}}
 
@@ -62,7 +62,7 @@ Image can be found from:
       {{- printf "%s" .Values.grafana.operator.initContainerImage -}}
     {{- else -}}
       {{- /* # renovate: datasource=github-releases depName=Netcracker/qubership-grafana-plugins-init versioning=semver */ -}}
-      {{- print "ghcr.io/netcracker/qubership-grafana-plugins-init:0.22.0" -}}
+      {{- print "ghcr.io/netcracker/qubership-grafana-plugins-init:0.23.0" -}}
     {{- end -}}
   {{- end -}}
 {{- end -}}
