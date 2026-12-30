@@ -15,10 +15,15 @@ import (
 	core "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/uuid"
+	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
+
+const externalAccountEnv = "NETWORK_LATENCY_EXPORTER_EXTERNAL_ACCOUNT"
+const pendingPrefix = "pending:"
 
 const Reason = "ReconcileNetworkLatencyExporterStatus"
 
@@ -86,7 +91,7 @@ func (r Reconciler) Run(ctx context.Context, cr *mon.PlatformMonitoring) (string
 		}
 		// Editing PlatformMonitoring must not grant access to arbitrary namespace identities.
 		grant := cr.Namespace + "/" + cr.Name + "/" + sa + "@" + c.Image
-		if os.Getenv("NETWORK_LATENCY_EXPORTER_EXTERNAL_ACCOUNT") != grant {
+		if os.Getenv(externalAccountEnv) != grant {
 			return "", fmt.Errorf("external ServiceAccount %q is not approved for this exporter image", sa)
 		}
 		account := &core.ServiceAccount{}
@@ -212,6 +217,12 @@ func syncDaemonSet(existing, desired *apps.DaemonSet) bool {
 // Sibling reconcilers use these names even after a pause or a later install.
 // Their shared PlatformMonitoring owner cannot establish exclusive access.
 func reservedAccount(namespace, name string) bool {
+	// RBAC subjects identify accounts by namespace and name, even across CRs.
+	identity, _, _ := strings.Cut(os.Getenv(externalAccountEnv), "@")
+	ns, rest, _ := strings.Cut(identity, "/")
+	if _, sa, ok := strings.Cut(rest, "/"); ok && ns == namespace && sa == name {
+		return true
+	}
 	component, ok := strings.CutPrefix(name, namespace+"-")
 	if !ok {
 		return name == "default"
@@ -245,17 +256,17 @@ func (r Reconciler) createChild(ctx context.Context, cr *mon.PlatformMonitoring,
 	if err := controllerutil.SetControllerReference(cr, obj, r.Scheme); err != nil {
 		return err
 	}
-	// An empty UID is a durable creation intent. A timeout can mean the server
-	// committed the object even though we never received its UID.
+	// Distinguish attempts even if the parent changes during the API request.
 	key := childKey(obj)
-	if err := r.recordUID(ctx, cr, key, ""); err != nil {
+	attempt := pendingPrefix + string(uuid.NewUUID())
+	if err := r.recordUID(ctx, cr, key, attempt); err != nil {
 		return err
 	}
 	if err := r.Client.Create(ctx, obj); err != nil {
 		// A definitive rejection leaves no outstanding write to guard.
 		if apierrors.IsInvalid(err) || apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) ||
 			apierrors.IsBadRequest(err) || apierrors.IsAlreadyExists(err) || apierrors.IsTooManyRequests(err) {
-			delete(cr.Status.NetworkLatencyExporterUIDs, key)
+			return errors.Join(err, r.clearAttempt(ctx, cr, key, attempt))
 		}
 		return err
 	}
@@ -265,9 +276,40 @@ func (r Reconciler) createChild(ctx context.Context, cr *mon.PlatformMonitoring,
 	}
 	if err := r.recordUID(ctx, cr, key, uid); err != nil {
 		rollback := r.Client.Delete(ctx, obj, client.Preconditions{UID: ptr.To(obj.GetUID())})
-		return errors.Join(err, client.IgnoreNotFound(rollback))
+		if client.IgnoreNotFound(rollback) != nil {
+			return errors.Join(err, rollback)
+		}
+		return errors.Join(err, r.clearAttempt(ctx, cr, key, attempt))
 	}
 	return nil
+}
+
+// A rejected create or UID-guarded delete settles only this attempt. Never
+// advance the caller's resource version past a concurrent spec or status edit.
+func (r Reconciler) clearAttempt(ctx context.Context, cr *mon.PlatformMonitoring, key, attempt string) error {
+	reader := r.APIReader
+	if reader == nil {
+		reader = r.Client
+	}
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		current := &mon.PlatformMonitoring{}
+		if err := reader.Get(ctx, client.ObjectKeyFromObject(cr), current); err != nil {
+			return err
+		}
+		if current.UID != cr.UID || current.Status.NetworkLatencyExporterUIDs[key] != attempt {
+			return nil
+		}
+		sameRevision := current.ResourceVersion == cr.ResourceVersion
+		delete(current.Status.NetworkLatencyExporterUIDs, key)
+		if err := r.Client.Status().Update(ctx, current); err != nil {
+			return err
+		}
+		delete(cr.Status.NetworkLatencyExporterUIDs, key)
+		if sameRevision {
+			cr.ResourceVersion = current.ResourceVersion
+		}
+		return nil
+	})
 }
 
 func (r Reconciler) recordUID(ctx context.Context, cr *mon.PlatformMonitoring, key, uid string) error {
@@ -290,7 +332,7 @@ func (r Reconciler) recordUID(ctx context.Context, cr *mon.PlatformMonitoring, k
 }
 
 func pendingCreation(cr *mon.PlatformMonitoring, key string) error {
-	if uid, ok := cr.Status.NetworkLatencyExporterUIDs[key]; ok && uid == "" {
+	if uid, ok := cr.Status.NetworkLatencyExporterUIDs[key]; ok && (uid == "" || strings.HasPrefix(uid, pendingPrefix)) {
 		return fmt.Errorf("unconfirmed creation of %s: verify ownership before manual recovery", key)
 	}
 	return nil

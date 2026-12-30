@@ -38,6 +38,8 @@ Helm authorizes the selected external account and image in the operator Deployme
 with `createServiceAccount: false`, an administrator must set `NETWORK_LATENCY_EXPORTER_EXTERNAL_ACCOUNT`
 on the operator to `<namespace>/<CR name>/<service account>@<exporter image>`. Use a dedicated account
 with only the permissions the exporter needs. Changing the account or image requires new approval.
+While this authorization is configured, the exporter controller cannot create a managed account
+with the same name in that namespace, even if the external account is temporarily absent.
 
 | Stack values | Where they take effect |
 | ------------ | ---------------------- |
@@ -109,8 +111,9 @@ kubectl -n monitoring patch platformmonitoring platformmonitoring --type merge \
 ## Recover an unconfirmed creation
 
 If Kubernetes creates a resource but the response is lost, the exporter condition reports
-`unconfirmed creation`. An empty value in `status.networkLatencyExporterUIDs` identifies the pending
-`Kind/name`. The operator cannot safely adopt or delete that object without its original UID.
+`unconfirmed creation`. A `pending:<attempt-id>` value (or an empty value from an earlier build) in
+`status.networkLatencyExporterUIDs` identifies the pending `Kind/name`. The operator cannot safely adopt or
+delete that object without its original UID.
 
 1. Check Kubernetes audit records for the outcome of the original create request. A missing resource
    alone is inconclusive because the request may still complete. If the outcome is unclear, stop and investigate.
@@ -118,8 +121,8 @@ If Kubernetes creates a resource but the response is lost, the exporter conditio
    Have a cluster administrator delete only a verified match with a UID precondition. Leave any
    replacement intact and choose a distinct exporter name if needed.
 3. Once the request has finished and the original object is gone, have an administrator remove only
-   the corresponding empty entry through the PlatformMonitoring status subresource. Check the resource
-   version and empty value in the same patch to avoid overwriting a concurrent update.
+   the corresponding pending entry through the PlatformMonitoring status subresource. Check the resource
+   version and exact pending value in the same patch to avoid overwriting a concurrent update.
 4. Resume reconciliation if paused. Verify the exporter condition and, if enabled, the new resource UID.
 
 ## Node access while paused

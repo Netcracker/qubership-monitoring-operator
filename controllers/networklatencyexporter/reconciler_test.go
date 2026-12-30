@@ -603,7 +603,14 @@ func TestChildCreationRollsBackOnStatusConflict(t *testing.T) {
 	require.Error(t, r.createChild(ctx, pm, child))
 	require.NotEmpty(t, child.UID)
 	require.True(t, apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(child), &core.Service{})))
-	require.Equal(t, map[string]string{"Service/latency": ""}, pm.Status.NetworkLatencyExporterUIDs)
+	reloaded := &mon.PlatformMonitoring{}
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(pm), reloaded))
+	require.Equal(t, "newer", reloaded.Labels["revision"])
+	require.Empty(t, reloaded.Status.NetworkLatencyExporterUIDs)
+	require.NoError(t, r.prune(ctx, reloaded, false, "", "", ""))
+	r.Client = c
+	_, err := ensure(ctx, r, reloaded, service(reloaded), utils.SyncService)
+	require.NoError(t, err)
 }
 
 func TestLostDaemonSetCreateResponseBlocksDisablement(t *testing.T) {
@@ -627,7 +634,7 @@ func TestLostDaemonSetCreateResponseBlocksDisablement(t *testing.T) {
 	require.ErrorIs(t, r.createChild(ctx, pm, ds), context.DeadlineExceeded)
 	reloaded := &mon.PlatformMonitoring{}
 	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(pm), reloaded))
-	require.Equal(t, map[string]string{"DaemonSet/latency": ""}, reloaded.Status.NetworkLatencyExporterUIDs)
+	require.True(t, strings.HasPrefix(reloaded.Status.NetworkLatencyExporterUIDs["DaemonSet/latency"], pendingPrefix))
 	state, err := r.Run(ctx, reloaded)
 	require.ErrorContains(t, err, "unconfirmed creation of DaemonSet/latency")
 	require.NotEqual(t, "Disabled", state)
@@ -759,6 +766,96 @@ func TestPausedGrantRecovery(t *testing.T) {
 					require.Empty(t, binding.Subjects)
 				}
 			}
+		})
+	}
+}
+
+func TestManagedAccountCannotReuseExternalIdentity(t *testing.T) {
+	t.Setenv(externalAccountEnv, "monitoring/pm/external@example/exporter@sha256:abc")
+	t.Setenv(bindingEnv, "")
+	for _, parent := range []string{"pm", "other"} {
+		t.Run(parent, func(t *testing.T) {
+			pm := &mon.PlatformMonitoring{ObjectMeta: metav1.ObjectMeta{Name: parent, Namespace: "monitoring"}}
+			pm.Spec.NetworkLatencyExporter = &mon.NetworkLatencyExporter{
+				Install: true, Name: "external", Image: "other:latest", CreateServiceAccount: ptr.To(true),
+			}
+			r := Reconciler{ComponentReconciler: &utils.ComponentReconciler{
+				Dc: &fakediscovery.FakeDiscovery{Fake: &ktesting.Fake{}}, Client: fake.NewClientBuilder().Build(),
+			}}
+			_, err := r.Run(t.Context(), pm)
+			require.ErrorContains(t, err, "reserved")
+			require.True(t, apierrors.IsNotFound(r.Client.Get(t.Context(), client.ObjectKey{Namespace: "monitoring", Name: "external"}, &core.ServiceAccount{})))
+			require.False(t, reservedAccount("other", "external"))
+		})
+	}
+}
+
+func TestRejectedCreateCanRetry(t *testing.T) {
+	for name, denial := range map[string]error{
+		"quota":      apierrors.NewForbidden(core.Resource("services"), "latency", fmt.Errorf("quota exceeded")),
+		"rate-limit": apierrors.NewTooManyRequests("busy", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			scheme := runtime.NewScheme()
+			require.NoError(t, mon.AddToScheme(scheme))
+			require.NoError(t, core.AddToScheme(scheme))
+			pm := &mon.PlatformMonitoring{ObjectMeta: metav1.ObjectMeta{Name: "pm", Namespace: "monitoring", UID: "parent"}}
+			pm.Spec.NetworkLatencyExporter = &mon.NetworkLatencyExporter{Name: "latency"}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(pm).WithObjects(pm).Build()
+			attempts := 0
+			reject := interceptor.NewClient(c, interceptor.Funcs{
+				Create: func(ctx context.Context, cc client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					attempts++
+					if attempts <= 3 {
+						return denial
+					}
+					return uidClient{cc}.Create(ctx, obj, opts...)
+				},
+			})
+			r := Reconciler{ComponentReconciler: &utils.ComponentReconciler{Client: reject, Scheme: scheme}, APIReader: c}
+			for i := 1; i <= 4; i++ {
+				current := &mon.PlatformMonitoring{}
+				require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(pm), current))
+				require.Empty(t, current.Status.NetworkLatencyExporterUIDs)
+				child, err := ensure(ctx, r, current, service(current), utils.SyncService)
+				require.Equal(t, i, attempts)
+				if i <= 3 {
+					require.ErrorIs(t, err, denial)
+				} else {
+					require.NoError(t, err)
+					require.NotEmpty(t, child.UID)
+					require.Equal(t, string(child.UID), current.Status.NetworkLatencyExporterUIDs["Service/latency"])
+				}
+			}
+		})
+	}
+}
+
+func TestClearAttemptPreservesConcurrentWrites(t *testing.T) {
+	const key = "Service/latency"
+	for _, change := range []string{"parent", "attempt", "confirmed"} {
+		t.Run(change, func(t *testing.T) {
+			ctx := t.Context()
+			scheme := runtime.NewScheme()
+			require.NoError(t, mon.AddToScheme(scheme))
+			pm := &mon.PlatformMonitoring{ObjectMeta: metav1.ObjectMeta{Name: "pm", Namespace: "monitoring", UID: "parent"}}
+			pm.Status.NetworkLatencyExporterUIDs = map[string]string{key: "pending:first"}
+			current := pm.DeepCopy()
+			switch change {
+			case "parent":
+				current.UID = "replacement"
+			case "attempt":
+				current.Status.NetworkLatencyExporterUIDs[key] = "pending:second"
+			case "confirmed":
+				current.Status.NetworkLatencyExporterUIDs[key] = "child"
+			}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(pm).WithObjects(current).Build()
+			r := Reconciler{ComponentReconciler: &utils.ComponentReconciler{Client: c}, APIReader: c}
+			require.NoError(t, r.clearAttempt(ctx, pm, key, "pending:first"))
+			reloaded := &mon.PlatformMonitoring{}
+			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(pm), reloaded))
+			require.Equal(t, current.Status.NetworkLatencyExporterUIDs, reloaded.Status.NetworkLatencyExporterUIDs)
 		})
 	}
 }
