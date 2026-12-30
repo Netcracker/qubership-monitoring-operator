@@ -80,6 +80,8 @@ var _ = Describe("Network Latency Exporter", func() {
 		binding.Subjects = nil
 		Expect(k8sClient.Update(ctx, binding)).To(Succeed())
 		before := versions()
+		Expect(pm.Status.NetworkLatencyExporterUIDs).To(HaveLen(4))
+		Expect(pm.Status.NetworkLatencyExporterUIDs["ServiceAccount/"+sa.Name]).To(Equal(string(sa.UID)))
 		run()
 		Expect(versions()).To(Equal(before))
 		Expect(subjects()).To(HaveLen(1))
@@ -95,6 +97,18 @@ var _ = Describe("Network Latency Exporter", func() {
 		run()
 		Expect(k8sClient.Get(ctx, child, sm)).To(MatchError(ContainSubstring("not found")))
 		Expect(subjects()).To(HaveLen(1))
+		// Copy every caller-controlled marker onto a replacement while paused.
+		originalUID := sa.UID
+		Expect(k8sClient.Delete(ctx, sa)).To(Succeed())
+		replacement := &core.ServiceAccount{ObjectMeta: metav1.ObjectMeta{
+			Namespace: sa.Namespace, Name: sa.Name, Labels: sa.Labels, Annotations: sa.Annotations,
+			OwnerReferences: sa.OwnerReferences,
+		}}
+		Expect(k8sClient.Create(ctx, replacement, client.FieldOwner("network-latency-exporter-"+string(pm.UID)))).To(Succeed())
+		Expect(replacement.UID).NotTo(Equal(originalUID))
+		run()
+		Expect(subjects()).To(BeEmpty())
+		Expect(k8sClient.Delete(ctx, replacement)).To(Succeed())
 		pm.Spec.NetworkLatencyExporter.Paused = false
 		pm.Spec.NetworkLatencyExporter.PacketsNum = 17
 		Expect(k8sClient.Update(ctx, pm)).To(Succeed())
@@ -103,6 +117,9 @@ var _ = Describe("Network Latency Exporter", func() {
 		Expect(k8sClient.Update(ctx, svc)).To(Succeed())
 		run()
 		versions()
+		Expect(sa.UID).NotTo(Equal(originalUID))
+		Expect(pm.Status.NetworkLatencyExporterUIDs["ServiceAccount/"+sa.Name]).To(Equal(string(sa.UID)))
+		Expect(subjects()).To(HaveLen(1))
 		Expect(svc.Spec.ClusterIP).To(Equal(ip))
 		Expect(svc.Spec.Type).To(Equal(core.ServiceTypeClusterIP))
 		Expect(svc.Spec.Ports[0].NodePort).To(BeZero())
@@ -125,6 +142,7 @@ var _ = Describe("Network Latency Exporter", func() {
 		pm.Spec.NetworkLatencyExporter = nil
 		Expect(k8sClient.Update(ctx, pm)).To(Succeed())
 		run()
+		Expect(pm.Status.NetworkLatencyExporterUIDs).To(BeEmpty())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(external), external)).To(Succeed())
 		for _, o := range children {
 			Expect(k8sClient.Get(ctx, child, o)).To(MatchError(ContainSubstring("not found")))

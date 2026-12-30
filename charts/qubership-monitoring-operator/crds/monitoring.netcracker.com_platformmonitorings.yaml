@@ -27598,6 +27598,10 @@ spec:
                       - type
                     type: object
                   type: array
+                networkLatencyExporterUIDs:
+                  additionalProperties:
+                    type: string
+                  type: object
                 observedGeneration:
                   format: int64
                   type: integer

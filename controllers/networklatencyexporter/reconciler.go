@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 
 	mon "github.com/Netcracker/qubership-monitoring-operator/api/v1"
@@ -13,9 +14,7 @@ import (
 	apps "k8s.io/api/apps/v1"
 	core "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -224,31 +223,51 @@ func reservedAccount(namespace, name string) bool {
 	return false
 }
 
-// Only the exporter create request sets this field manager. Sibling CR metadata
-// can copy labels and annotations, but cannot select the API request's manager.
-func accountManager(cr *mon.PlatformMonitoring) string {
-	return "network-latency-exporter-" + string(cr.UID)
+// These typed children use the same Go and Kubernetes kind names.
+func childKey(obj client.Object) string {
+	return reflect.TypeOf(obj).Elem().Name() + "/" + obj.GetName()
 }
 
-func createdAccount(cr *mon.PlatformMonitoring, account *core.ServiceAccount) bool {
-	if reservedAccount(cr.Namespace, account.Name) {
-		return false
-	}
-	for _, entry := range account.ManagedFields {
-		if entry.Manager == accountManager(cr) && entry.Operation == metav1.ManagedFieldsOperationUpdate {
-			return true
-		}
-	}
-	return false
-}
-
-// The owner reference alone cannot distinguish other components of the same PlatformMonitoring.
-// Retain a second marker so an accidental label edit can be repaired.
+// Sibling controllers share the same parent and can copy user-provided metadata.
+// Only trust UIDs returned by Create and persisted through the status subresource.
 func owned(cr *mon.PlatformMonitoring, obj client.Object) bool {
-	if account, ok := obj.(*core.ServiceAccount); ok && !createdAccount(cr, account) {
+	if account, ok := obj.(*core.ServiceAccount); ok && reservedAccount(cr.Namespace, account.Name) {
 		return false
 	}
-	return metav1.IsControlledBy(obj, cr) && (obj.GetLabels()[ownerLabel] == string(cr.UID) || obj.GetAnnotations()[ownerLabel] == string(cr.UID))
+	return obj.GetUID() != "" && cr.Status.NetworkLatencyExporterUIDs[childKey(obj)] == string(obj.GetUID()) &&
+		metav1.IsControlledBy(obj, cr)
+}
+
+func (r Reconciler) createChild(ctx context.Context, cr *mon.PlatformMonitoring, obj client.Object) error {
+	if err := controllerutil.SetControllerReference(cr, obj, r.Scheme); err != nil {
+		return err
+	}
+	if err := r.Client.Create(ctx, obj); err != nil {
+		return err
+	}
+	key, uid := childKey(obj), string(obj.GetUID())
+	if uid == "" {
+		return fmt.Errorf("API returned no UID for %s", key)
+	}
+	// Checkpoint before using the child. Status.Update also refreshes Spec, so
+	// use a copy to preserve defaults applied by the parent reconciler.
+	next := cr.DeepCopy()
+	if next.Status.NetworkLatencyExporterUIDs == nil {
+		next.Status.NetworkLatencyExporterUIDs = make(map[string]string)
+	}
+	next.Status.NetworkLatencyExporterUIDs[key] = uid
+	err := r.Client.Status().Update(ctx, next)
+	if err == nil && next.Status.NetworkLatencyExporterUIDs[key] == uid {
+		cr.ResourceVersion = next.ResourceVersion
+		cr.Status = next.Status
+		return nil
+	}
+	if err == nil {
+		err = fmt.Errorf("PlatformMonitoring CRD did not persist the UID for %s", key)
+	}
+	// A conflict or outdated CRD must not leave a child we cannot identify.
+	rollback := r.Client.Delete(ctx, obj, client.Preconditions{UID: ptr.To(obj.GetUID())})
+	return errors.Join(err, client.IgnoreNotFound(rollback))
 }
 
 func mark(cr *mon.PlatformMonitoring, obj client.Object) bool {
@@ -268,20 +287,13 @@ func ensure[T client.Object](ctx context.Context, r Reconciler, cr *mon.Platform
 	mark(cr, want)
 	live := want.DeepCopyObject().(T)
 	key := client.ObjectKeyFromObject(want)
-	var reader client.Reader = r.Client
-	_, account := client.Object(want).(*core.ServiceAccount)
-	if account && r.APIReader != nil {
-		reader = r.APIReader
+	reader := r.APIReader
+	if reader == nil {
+		reader = r.Client
 	}
 	err := reader.Get(ctx, key, live)
 	if apierrors.IsNotFound(err) {
-		if err := controllerutil.SetControllerReference(cr, want, r.Scheme); err != nil {
-			return live, err
-		}
-		if account {
-			return want, r.Client.Create(ctx, want, client.FieldOwner(accountManager(cr)))
-		}
-		return want, r.Client.Create(ctx, want)
+		return want, r.createChild(ctx, cr, want)
 	}
 	if err != nil {
 		return live, err
@@ -301,33 +313,51 @@ func ensure[T client.Object](ctx context.Context, r Reconciler, cr *mon.Platform
 
 // Prune old names and optional children only after all desired resources are in place.
 func (r Reconciler) prune(ctx context.Context, cr *mon.PlatformMonitoring, served bool, name, sa, sm string) error {
-	type target struct {
-		list client.ObjectList
-		keep string
-	}
-	lists := []target{
-		{&apps.DaemonSetList{}, name}, {&core.ServiceList{}, name}, {&core.ServiceAccountList{}, sa},
-	}
-	if served {
-		lists = append(lists, target{&prom.ServiceMonitorList{}, sm})
-	}
-	var reader client.Reader = r.Client
-	if name == "" && r.APIReader != nil {
-		reader = r.APIReader
-	}
-	for _, entry := range lists {
-		if err := reader.List(ctx, entry.list, client.InNamespace(cr.Namespace)); err != nil {
-			return err
+	keep := map[string]string{"DaemonSet": name, "Service": name, "ServiceAccount": sa, "ServiceMonitor": sm}
+	for key := range cr.Status.NetworkLatencyExporterUIDs {
+		kind, child, ok := strings.Cut(key, "/")
+		if !ok || child == "" {
+			continue
 		}
-		if err := meta.EachListItem(entry.list, func(item runtime.Object) error {
-			obj := item.(client.Object)
-			if obj.GetName() == entry.keep || !owned(cr, obj) {
-				return nil
+		var obj client.Object
+		switch kind {
+		case "DaemonSet":
+			obj = &apps.DaemonSet{}
+		case "Service":
+			obj = &core.Service{}
+		case "ServiceAccount":
+			obj = &core.ServiceAccount{}
+		case "ServiceMonitor":
+			if !served {
+				continue
 			}
-			return client.IgnoreNotFound(r.Client.Delete(ctx, obj, client.Preconditions{UID: ptr.To(obj.GetUID()), ResourceVersion: ptr.To(obj.GetResourceVersion())}))
-		}); err != nil {
+			obj = &prom.ServiceMonitor{}
+		default:
+			continue
+		}
+		if keep[kind] == child {
+			continue
+		}
+		if err := r.removeChild(ctx, cr, child, obj); err != nil {
 			return err
 		}
+		delete(cr.Status.NetworkLatencyExporterUIDs, key)
 	}
 	return nil
+}
+
+func (r Reconciler) removeChild(ctx context.Context, cr *mon.PlatformMonitoring, name string, obj client.Object) error {
+	reader := r.APIReader
+	if reader == nil {
+		reader = r.Client
+	}
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: cr.Namespace, Name: name}, obj); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if !owned(cr, obj) {
+		return nil
+	}
+	return client.IgnoreNotFound(r.Client.Delete(ctx, obj, client.Preconditions{
+		UID: ptr.To(obj.GetUID()), ResourceVersion: ptr.To(obj.GetResourceVersion()),
+	}))
 }

@@ -18,6 +18,7 @@ package controllers
 
 import (
 	"context"
+	"os"
 	"strings"
 	"time"
 
@@ -50,12 +51,14 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 )
 
 // PlatformMonitoringReconciler reconciles a PlatformMonitoring object
@@ -421,6 +424,11 @@ func (r *PlatformMonitoringReconciler) SetupWithManager(mgr ctrl.Manager) error 
 		// waiting for the periodic repair, which can be disabled.
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.requestsForGrafanaSecret),
 			builder.WithPredicates(predicate.NewPredicateFuncs(isGrafanaSecretCandidate)))
+	// A parent deleted while the manager was offline produces no initial CR event.
+	// Use the normal queue so failed revocations retry even with child watches off.
+	if os.Getenv("NETWORK_LATENCY_EXPORTER_BINDING") != "" {
+		b = b.WatchesRawSource(source.Func(enqueueExporterParent))
+	}
 	if watchBasedReconcileEnabled() {
 		var err error
 		if b, err = r.addWatchBasedSources(b); err != nil {
@@ -428,6 +436,13 @@ func (r *PlatformMonitoringReconciler) SetupWithManager(mgr ctrl.Manager) error 
 		}
 	}
 	return b.Complete(r)
+}
+
+func enqueueExporterParent(_ context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
+	if ns := os.Getenv("WATCH_NAMESPACE"); ns != "" {
+		queue.Add(reconcile.Request{NamespacedName: client.ObjectKey{Namespace: ns, Name: "platformmonitoring"}})
+	}
+	return nil
 }
 
 func isGrafanaExtraVarsConfigMap(object client.Object) bool {

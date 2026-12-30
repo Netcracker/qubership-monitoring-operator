@@ -19,8 +19,10 @@ import (
 	apps "k8s.io/api/apps/v1"
 	core "k8s.io/api/core/v1"
 	rbac "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	fakediscovery "k8s.io/client-go/discovery/fake"
 	ktesting "k8s.io/client-go/testing"
 	"k8s.io/utils/ptr"
@@ -29,10 +31,15 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// Emulate the cache missing the creation event until after the final cleanup.
-type delayedLists struct{ client.Client }
+// The fake API server does not assign UIDs on create.
+type uidClient struct{ client.Client }
 
-func (delayedLists) List(context.Context, client.ObjectList, ...client.ListOption) error { return nil }
+func (c uidClient) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if obj.GetUID() == "" {
+		obj.SetUID(uuid.NewUUID())
+	}
+	return c.Client.Create(ctx, obj, opts...)
+}
 
 func TestOwnershipAndCleanup(t *testing.T) {
 	ctx := t.Context()
@@ -49,7 +56,8 @@ func TestOwnershipAndCleanup(t *testing.T) {
 	existing := service(pm)
 	existing.Labels = nil
 	existing.Spec.ClusterIP = "10.0.0.1"
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existing, foreign).Build()
+	c := uidClient{fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(pm).WithObjects(existing, foreign).Build()}
+	require.NoError(t, c.Create(ctx, pm))
 	r := Reconciler{ComponentReconciler: &utils.ComponentReconciler{Client: c, Scheme: scheme}}
 	if _, err := ensure(ctx, r, pm, service(pm), utils.SyncService); err == nil {
 		t.Fatal("took over unrelated Service")
@@ -74,7 +82,6 @@ func TestOwnershipAndCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.APIReader = c
-	r.Client = delayedLists{c}
 	if err := r.prune(ctx, pm, false, "", "", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -353,7 +360,8 @@ func TestExternalAccountAndMonitorConflict(t *testing.T) {
 		ServiceMonitor: &mon.NetworkLatencyServiceMonitor{Enabled: true},
 	}
 	pm.Spec.NetworkLatencyExporter = cfg
-	c := fake.NewClientBuilder().WithScheme(scheme).Build()
+	c := uidClient{fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(pm).Build()}
+	require.NoError(t, c.Create(ctx, pm))
 	dc := &fakediscovery.FakeDiscovery{Fake: &ktesting.Fake{}}
 	r := Reconciler{ComponentReconciler: &utils.ComponentReconciler{Client: c, Scheme: scheme, Dc: dc}, APIReader: c}
 	_, err := r.Run(ctx, pm)
@@ -405,6 +413,8 @@ func TestBindingChecksLiveAccount(t *testing.T) {
 	pm := &mon.PlatformMonitoring{ObjectMeta: metav1.ObjectMeta{Name: "pm", Namespace: "ns", UID: "pm-id"}}
 	account := &core.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "sa", Namespace: "ns"}}
 	cached := account.DeepCopy()
+	cached.UID = "original"
+	pm.Status.NetworkLatencyExporterUIDs = map[string]string{"ServiceAccount/sa": string(cached.UID)}
 	cached.OwnerReferences = []metav1.OwnerReference{{UID: pm.UID, Controller: ptr.To(true)}}
 	mark(pm, cached)
 	binding := &rbac.ClusterRoleBinding{
@@ -415,9 +425,11 @@ func TestBindingChecksLiveAccount(t *testing.T) {
 		Subjects: []rbac.Subject{{Kind: "ServiceAccount", Namespace: "ns", Name: "sa"}},
 	}
 	t.Setenv("NETWORK_LATENCY_EXPORTER_BINDING", binding.Name)
+	account = cached.DeepCopy()
+	account.UID = "replacement"
 	live := fake.NewClientBuilder().WithObjects(binding, account).Build()
 	cache := fake.NewClientBuilder().WithReturnManagedFields().Build()
-	require.NoError(t, cache.Create(ctx, cached, client.FieldOwner(accountManager(pm))))
+	require.NoError(t, cache.Create(ctx, cached))
 	require.True(t, owned(pm, cached))
 	r := Reconciler{APIReader: live, ComponentReconciler: &utils.ComponentReconciler{Client: staleAccountClient{Client: live, cache: cache}}}
 	require.ErrorContains(t, r.syncNodeAccess(ctx, pm, "sa"), "refusing node access")
@@ -468,22 +480,25 @@ func TestSiblingAccountCannotBeAdoptedOrPruned(t *testing.T) {
 	ctx := t.Context()
 	pm := &mon.PlatformMonitoring{ObjectMeta: metav1.ObjectMeta{Name: "pm", Namespace: "monitoring", UID: "pm-id"}}
 	for _, name := range []string{"monitoring-kube-state-metrics", "monitoring-node-exporter", "monitoring-alertmanager", "other"} {
-		sa := &core.ServiceAccount{ObjectMeta: metadata(pm, name)}
-		sa.OwnerReferences = []metav1.OwnerReference{{UID: pm.UID, Controller: ptr.To(true)}}
-		mark(pm, sa)
-		require.False(t, owned(pm, sa))
-		if name != "other" {
-			sa.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: accountManager(pm), Operation: metav1.ManagedFieldsOperationUpdate}}
+		t.Run(name, func(t *testing.T) {
+			sa := &core.ServiceAccount{ObjectMeta: metadata(pm, name)}
+			sa.UID = "sibling"
+			pm.Status.NetworkLatencyExporterUIDs = map[string]string{childKey(sa): "previous"}
+			sa.OwnerReferences = []metav1.OwnerReference{{UID: pm.UID, Controller: ptr.To(true)}}
+			mark(pm, sa)
 			require.False(t, owned(pm, sa))
-			require.True(t, reservedAccount(pm.Namespace, name))
-		}
-		sa.ManagedFields = nil
-		c := fake.NewClientBuilder().WithObjects(sa).Build()
-		r := Reconciler{APIReader: c, ComponentReconciler: &utils.ComponentReconciler{Client: c}}
-		_, err := ensure(ctx, r, pm, sa, utils.SyncLabels[*core.ServiceAccount])
-		require.ErrorContains(t, err, "refusing to take over")
-		require.NoError(t, r.prune(ctx, pm, false, "", "", ""))
-		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(sa), &core.ServiceAccount{}))
+			if name != "other" {
+				pm.Status.NetworkLatencyExporterUIDs[childKey(sa)] = string(sa.UID)
+				require.False(t, owned(pm, sa))
+				require.True(t, reservedAccount(pm.Namespace, name))
+			}
+			c := fake.NewClientBuilder().WithObjects(sa).Build()
+			r := Reconciler{APIReader: c, ComponentReconciler: &utils.ComponentReconciler{Client: c}}
+			_, err := ensure(ctx, r, pm, sa, utils.SyncLabels[*core.ServiceAccount])
+			require.ErrorContains(t, err, "refusing to take over")
+			require.NoError(t, r.prune(ctx, pm, false, "", "", ""))
+			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(sa), &core.ServiceAccount{}))
+		})
 	}
 }
 
@@ -500,24 +515,72 @@ func TestManagedBindingChart(t *testing.T) {
 		{"rbac.createClusterRole=false", false},
 		{"rbac.createClusterRoleBinding=false", false},
 	} {
-		cmd := exec.Command("helm", "template", "test", "../../charts/qubership-monitoring-operator", "--namespace", "monitoring",
-			"--api-versions", "security.openshift.io/v1/SecurityContextConstraints", "--show-only", "templates/operator/clusterrole.yaml",
-			"--set", "networkLatencyExporter.install=true,networkLatencyExporter."+tc.set)
-		out, err := cmd.CombinedOutput()
-		require.NoError(t, err, "%s", out)
-		var role rbac.ClusterRole
-		require.NoError(t, yaml.Unmarshal(out, &role))
-		var grants []rbac.PolicyRule
-		for _, rule := range role.Rules {
-			if slices.Contains(rule.Verbs, "bind") {
-				grants = append(grants, rule)
+		t.Run(tc.set, func(t *testing.T) {
+			cmd := exec.Command("helm", "template", "test", "../../charts/qubership-monitoring-operator", "--namespace", "monitoring",
+				"--api-versions", "security.openshift.io/v1/SecurityContextConstraints", "--show-only", "templates/operator/clusterrole.yaml",
+				"--set", "networkLatencyExporter.install=true,networkLatencyExporter."+tc.set)
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			var role rbac.ClusterRole
+			require.NoError(t, yaml.Unmarshal(out, &role))
+			var grants []rbac.PolicyRule
+			for _, rule := range role.Rules {
+				if slices.Contains(rule.Verbs, "bind") {
+					grants = append(grants, rule)
+				}
 			}
-		}
-		if tc.bind {
-			require.Equal(t, []rbac.PolicyRule{{APIGroups: []string{rbac.GroupName}, Resources: []string{"clusterroles"},
-				ResourceNames: []string{"monitoring-custom"}, Verbs: []string{"bind"}}}, grants)
-		} else {
-			require.Empty(t, grants)
-		}
+			if tc.bind {
+				require.Equal(t, []rbac.PolicyRule{{APIGroups: []string{rbac.GroupName}, Resources: []string{"clusterroles"},
+					ResourceNames: []string{"monitoring-custom"}, Verbs: []string{"bind"}}}, grants)
+			} else {
+				require.Empty(t, grants)
+			}
+		})
 	}
+}
+
+func TestSiblingDaemonSetSurvivesExporterCleanup(t *testing.T) {
+	ctx := t.Context()
+	for _, marker := range []string{"label", "annotation"} {
+		t.Run(marker, func(t *testing.T) {
+			pm := &mon.PlatformMonitoring{ObjectMeta: metav1.ObjectMeta{Name: "pm", Namespace: "monitoring", UID: "parent"}}
+			ds := &apps.DaemonSet{ObjectMeta: metav1.ObjectMeta{
+				Name: "node-exporter", Namespace: pm.Namespace, UID: "sibling",
+				OwnerReferences: []metav1.OwnerReference{{UID: pm.UID, Controller: ptr.To(true)}},
+			}}
+			if marker == "label" {
+				ds.Labels = map[string]string{ownerLabel: string(pm.UID)}
+			} else {
+				mark(pm, ds)
+			}
+			pm.Status.NetworkLatencyExporterUIDs = map[string]string{"DaemonSet/node-exporter": "original"}
+			c := fake.NewClientBuilder().WithObjects(ds).Build()
+			r := Reconciler{APIReader: c, ComponentReconciler: &utils.ComponentReconciler{Client: c}}
+			_, err := ensure(ctx, r, pm, ds.DeepCopy(), syncDaemonSet)
+			require.ErrorContains(t, err, "refusing to take over")
+			require.NoError(t, r.prune(ctx, pm, false, "", "", ""))
+			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(ds), &apps.DaemonSet{}))
+			require.Empty(t, pm.Status.NetworkLatencyExporterUIDs)
+		})
+	}
+}
+
+func TestChildCreationRollsBackOnStatusConflict(t *testing.T) {
+	ctx := t.Context()
+	scheme := runtime.NewScheme()
+	require.NoError(t, mon.AddToScheme(scheme))
+	require.NoError(t, core.AddToScheme(scheme))
+	pm := &mon.PlatformMonitoring{ObjectMeta: metav1.ObjectMeta{Name: "pm", Namespace: "monitoring"}}
+	pm.Spec.NetworkLatencyExporter = &mon.NetworkLatencyExporter{Name: "latency"}
+	c := uidClient{fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(pm).Build()}
+	require.NoError(t, c.Create(ctx, pm))
+	stale := pm.DeepCopy()
+	pm.Labels = map[string]string{"revision": "new"}
+	require.NoError(t, c.Update(ctx, pm))
+	r := Reconciler{ComponentReconciler: &utils.ComponentReconciler{Client: c, Scheme: scheme}}
+	child := service(stale)
+	require.Error(t, r.createChild(ctx, stale, child))
+	require.NotEmpty(t, child.UID)
+	require.True(t, apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(child), &core.Service{})))
+	require.Empty(t, stale.Status.NetworkLatencyExporterUIDs)
 }

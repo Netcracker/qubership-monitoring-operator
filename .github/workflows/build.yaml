@@ -54,8 +54,8 @@ jobs:
       with:
         fetch-depth: 0
         persist-credentials: false
-    - name: Test change selection
-      run: python3 -m unittest tools.test_ci_changes
+    - name: Test change selection and component release planning
+      run: python3 -m unittest tools.test_ci_changes tools.test_component_release
     - name: Look for an open PR covering this branch push
       if: github.event_name == 'push' && github.ref_type == 'branch' && github.ref != 'refs/heads/main'
       env:

@@ -1778,7 +1778,10 @@ type PlatformMonitoringCondition struct {
 
 // PlatformMonitoringStatus defines the observed state of PlatformMonitoring
 type PlatformMonitoringStatus struct {
-	Conditions []PlatformMonitoringCondition `json:"conditions"`
+	// NetworkLatencyExporterUIDs records the API-assigned UID of each exporter child by Kind/name.
+	// +optional
+	NetworkLatencyExporterUIDs map[string]string             `json:"networkLatencyExporterUIDs,omitempty"`
+	Conditions                 []PlatformMonitoringCondition `json:"conditions"`
 	// ObservedGeneration is the latest PlatformMonitoring generation that reached a terminal reconciliation result.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`

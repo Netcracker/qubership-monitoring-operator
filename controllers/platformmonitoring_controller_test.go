@@ -28,11 +28,13 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/apimachinery/pkg/version"
 	"k8s.io/client-go/discovery/fake"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
+	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -616,7 +618,14 @@ func newStatusTestReconciler(
 	require.NoError(t, v1beta1ext.AddToScheme(scheme))
 	baseClient := clientfake.NewClientBuilder().
 		WithScheme(scheme).
-		WithReturnManagedFields().
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if obj.GetUID() == "" {
+					obj.SetUID(uuid.NewUUID())
+				}
+				return c.Create(ctx, obj, opts...)
+			},
+		}).
 		WithStatusSubresource(&monv1.PlatformMonitoring{}).
 		WithObjects(objects...).
 		Build()
@@ -709,7 +718,15 @@ func TestDeletedExporterParentRetriesRevocation(t *testing.T) {
 			return fmt.Errorf("temporary binding error")
 		},
 	})
-	req := ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "monitoring", Name: "platformmonitoring"}}
+	t.Setenv("WATCH_BASED_RECONCILE", "false")
+	t.Setenv("WATCH_NAMESPACE", "monitoring")
+	queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[ctrl.Request]())
+	defer queue.ShutDown()
+	require.NoError(t, enqueueExporterParent(ctx, queue))
+	require.Equal(t, 1, queue.Len())
+	req, shutdown := queue.Get()
+	require.False(t, shutdown)
+	defer queue.Done(req)
 	_, err := r.Reconcile(ctx, req)
 	require.ErrorContains(t, err, "temporary binding error")
 	r.Client = c
