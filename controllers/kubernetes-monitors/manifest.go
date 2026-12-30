@@ -21,7 +21,7 @@ func kubernetesMonitorsApiServerServiceMonitor(cr *monv1.PlatformMonitoring) (*p
 		return nil, err
 	}
 	//Set parameters
-	sm.SetName(cr.GetNamespace() + "-" + "kube-apiserver-service-monitor")
+	sm.SetName(cr.GetNamespace() + "-" + utils.ApiserverMonitorSuffix)
 	sm.SetNamespace(cr.GetNamespace())
 
 	if cr.Spec.KubernetesMonitors != nil {
@@ -58,7 +58,7 @@ func kubernetesMonitorsKubeletServiceMonitor(cr *monv1.PlatformMonitoring) (*pro
 		return nil, err
 	}
 	//Set parameters
-	sm.SetName(cr.GetNamespace() + "-" + "kubelet-service-monitor")
+	sm.SetName(cr.GetNamespace() + "-" + utils.KubeletMonitorSuffix)
 	sm.SetNamespace(cr.GetNamespace())
 
 	if cr.Spec.KubernetesMonitors != nil {
@@ -103,7 +103,7 @@ func kubernetesMonitorsCoreDnsServiceMonitor(cr *monv1.PlatformMonitoring, isOpe
 		return nil, err
 	}
 	//Set parameters
-	sm.SetName(cr.GetNamespace() + "-" + "core-dns-service-monitor")
+	sm.SetName(cr.GetNamespace() + "-" + utils.CoreDNSMonitorSuffix)
 	sm.SetNamespace(cr.GetNamespace())
 
 	if cr.Spec.KubernetesMonitors != nil {

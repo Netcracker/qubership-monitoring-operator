@@ -230,7 +230,10 @@ func reservedWorkloadName(namespace, name string, monitorEnabled bool) bool {
 	if monitorEnabled && prefixed {
 		switch component {
 		case utils.NodeExporterComponentName, utils.KubestatemetricsComponentName,
-			utils.VmOperatorComponentName, utils.PushgatewayComponentName:
+			utils.VmOperatorComponentName, utils.PushgatewayComponentName,
+			utils.ApiserverMonitorSuffix, utils.KubeletMonitorSuffix, utils.CoreDNSMonitorSuffix,
+			utils.OpenshiftApiserver, utils.OpenshiftApiServerOperator, utils.OpenshiftClusterVersionOperator,
+			utils.OpenshiftStatemetrics, utils.OpenshiftHAProxy:
 			return true
 		}
 	}

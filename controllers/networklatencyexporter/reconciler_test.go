@@ -720,6 +720,7 @@ func TestExporterDeploymentApprovals(t *testing.T) {
 			}
 			if tc.name == "external" {
 				require.Equal(t, "monitoring/platformmonitoring/existing@example/latency:1", env[externalAccountEnv])
+				require.Equal(t, []rbac.Subject{{Kind: "ServiceAccount", Name: "existing", Namespace: "monitoring"}}, binding.Subjects)
 			} else {
 				require.NotContains(t, env, externalAccountEnv)
 			}
@@ -952,7 +953,11 @@ func TestExternalApprovalPreservesManagedOwnership(t *testing.T) {
 func TestSiblingResourceNamesRejectedBeforeCreation(t *testing.T) {
 	t.Setenv(bindingEnv, "")
 	for _, name := range []string{"node-exporter", "kube-state-metrics", "prometheus-operator", "victoriametrics-operator", "alertmanager", "pushgateway",
-		"monitoring-node-exporter", "monitoring-kube-state-metrics", "monitoring-victoriametrics-operator", "monitoring-pushgateway"} {
+		"monitoring-node-exporter", "monitoring-kube-state-metrics", "monitoring-victoriametrics-operator", "monitoring-pushgateway",
+		"monitoring-kube-apiserver-service-monitor", "monitoring-kubelet-service-monitor", "monitoring-core-dns-service-monitor",
+		"monitoring-openshift-apiserver-service-monitor", "monitoring-openshift-apiserver-operator-service-monitor",
+		"monitoring-openshift-cluster-version-operator-service-monitor", "monitoring-openshift-state-metrics-service-monitor",
+		"monitoring-openshift-haproxy-service-monitor"} {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			pm := &mon.PlatformMonitoring{ObjectMeta: metav1.ObjectMeta{Name: "pm", Namespace: "monitoring", UID: "parent"}}
