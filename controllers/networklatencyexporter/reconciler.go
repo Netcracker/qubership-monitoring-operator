@@ -2,6 +2,7 @@ package networklatencyexporter
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 
@@ -26,7 +27,7 @@ type Reconciler struct {
 	APIReader client.Reader
 }
 
-// Run reconciles only namespaced resources. Helm or the cluster administrator supplies node access.
+// Run reconciles the exporter and the subject of its optional Helm binding.
 func (r Reconciler) Run(ctx context.Context, cr *mon.PlatformMonitoring) (string, error) {
 	c := cr.Spec.NetworkLatencyExporter
 	if c != nil && c.Paused {
@@ -34,6 +35,9 @@ func (r Reconciler) Run(ctx context.Context, cr *mon.PlatformMonitoring) (string
 	}
 	served, discoveryErr := utils.ResourceExists(r.Dc, prom.SchemeGroupVersion.String(), "ServiceMonitor")
 	if c == nil || !c.Install {
+		if err := r.syncNodeAccess(ctx, cr, ""); err != nil {
+			return "", err
+		}
 		// A delayed informer must not hide a recently created child on the final cleanup pass.
 		if err := r.prune(ctx, cr, served, "", "", ""); err != nil {
 			return "", err
@@ -68,9 +72,15 @@ func (r Reconciler) Run(ctx context.Context, cr *mon.PlatformMonitoring) (string
 
 	if ptr.Deref(c.CreateServiceAccount, true) {
 		if _, err := ensure(ctx, r, cr, &core.ServiceAccount{ObjectMeta: metadata(cr, sa)}, utils.SyncLabels[*core.ServiceAccount]); err != nil {
+			return "", errors.Join(err, r.syncNodeAccess(ctx, cr, ""))
+		}
+		if err := r.syncNodeAccess(ctx, cr, sa); err != nil {
 			return "", err
 		}
 	} else {
+		if err := r.syncNodeAccess(ctx, cr, ""); err != nil {
+			return "", err
+		}
 		// Editing PlatformMonitoring must not grant access to arbitrary namespace identities.
 		grant := cr.Namespace + "/" + cr.Name + "/" + sa + "@" + c.Image
 		if os.Getenv("NETWORK_LATENCY_EXPORTER_EXTERNAL_ACCOUNT") != grant {

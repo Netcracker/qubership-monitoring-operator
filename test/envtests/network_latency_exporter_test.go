@@ -13,6 +13,7 @@ import (
 	prom "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	apps "k8s.io/api/apps/v1"
 	core "k8s.io/api/core/v1"
+	rbac "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -31,6 +32,21 @@ var _ = Describe("Network Latency Exporter", func() {
 		Expect(pm.Spec.NetworkLatencyExporter.PacketsNum).To(Equal(int32(10)))
 		key := client.ObjectKeyFromObject(pm)
 		child := client.ObjectKey{Name: "network-latency-exporter", Namespace: ns.Name}
+		bindingName := ns.Name + "-" + child.Name
+		binding := &rbac.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: bindingName, Annotations: map[string]string{
+				"monitoring.netcracker.com/network-latency-account": ns.Name + "/" + pm.Name + "/" + child.Name,
+			}},
+			RoleRef: rbac.RoleRef{APIGroup: rbac.GroupName, Kind: "ClusterRole", Name: bindingName},
+		}
+		Expect(k8sClient.Create(ctx, binding)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, binding)).To(Succeed()) })
+		GinkgoT().Setenv("NETWORK_LATENCY_EXPORTER_BINDING", bindingName)
+		subjects := func() []rbac.Subject {
+			current := &rbac.ClusterRoleBinding{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: bindingName}, current)).To(Succeed())
+			return current.Subjects
+		}
 		ds := &apps.DaemonSet{}
 		svc := &core.Service{}
 		sm := &prom.ServiceMonitor{}
@@ -57,6 +73,7 @@ var _ = Describe("Network Latency Exporter", func() {
 			}
 			return result
 		}
+		Expect(subjects()).To(Equal([]rbac.Subject{{Kind: "ServiceAccount", Namespace: ns.Name, Name: child.Name}}))
 		before := versions()
 		run()
 		Expect(versions()).To(Equal(before))
@@ -95,6 +112,7 @@ var _ = Describe("Network Latency Exporter", func() {
 		run()
 		Expect(k8sClient.Get(ctx, child, ds)).To(Succeed())
 		Expect(ds.Spec.Template.Spec.ServiceAccountName).To(Equal(external.Name))
+		Expect(subjects()).To(BeEmpty())
 		Expect(k8sClient.Get(ctx, child, sm)).To(MatchError(ContainSubstring("not found")))
 		Expect(k8sClient.Get(ctx, child, sa)).To(MatchError(ContainSubstring("not found")))
 		pm.Spec.NetworkLatencyExporter = nil

@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	apps "k8s.io/api/apps/v1"
 	core "k8s.io/api/core/v1"
+	rbac "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	fakediscovery "k8s.io/client-go/discovery/fake"
@@ -396,4 +397,66 @@ func TestExternalAccountAndMonitorConflict(t *testing.T) {
 	require.Equal(t, "Disabled", state)
 	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(sa), &core.ServiceAccount{}))
 	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(foreign), &prom.ServiceMonitor{}))
+}
+
+func TestBindingChecksLiveAccount(t *testing.T) {
+	ctx := t.Context()
+	pm := &mon.PlatformMonitoring{ObjectMeta: metav1.ObjectMeta{Name: "pm", Namespace: "ns", UID: "pm-id"}}
+	account := &core.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "sa", Namespace: "ns"}}
+	cached := account.DeepCopy()
+	cached.OwnerReferences = []metav1.OwnerReference{{UID: pm.UID, Controller: ptr.To(true)}}
+	mark(pm, cached)
+	binding := &rbac.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "ns-exporter", Annotations: map[string]string{
+			"monitoring.netcracker.com/network-latency-account": "ns/pm/sa",
+		}},
+		RoleRef:  rbac.RoleRef{APIGroup: rbac.GroupName, Kind: "ClusterRole", Name: "ns-exporter"},
+		Subjects: []rbac.Subject{{Kind: "ServiceAccount", Namespace: "ns", Name: "sa"}},
+	}
+	t.Setenv("NETWORK_LATENCY_EXPORTER_BINDING", binding.Name)
+	live := fake.NewClientBuilder().WithObjects(binding, account).Build()
+	cache := fake.NewClientBuilder().WithObjects(cached).Build()
+	r := Reconciler{APIReader: live, ComponentReconciler: &utils.ComponentReconciler{Client: staleAccountClient{Client: live, cache: cache}}}
+	require.ErrorContains(t, r.syncNodeAccess(ctx, pm, "sa"), "refusing node access")
+	require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(binding), binding))
+	require.Empty(t, binding.Subjects)
+}
+
+type staleAccountClient struct {
+	client.Client
+	cache client.Reader
+}
+
+func (c staleAccountClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*core.ServiceAccount); ok {
+		return c.cache.Get(ctx, key, obj, opts...)
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+func TestServiceMonitorTimingValidation(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("Helm required for stack integration")
+	}
+	for _, tc := range []struct {
+		settings string
+		valid    bool
+	}{
+		{"enabled=false,interval=1.5s,scrapeTimeout=0.5s", true},
+		{"enabled=true,interval=1.5s", false},
+		{"enabled=true,scrapeTimeout=0.5s", false},
+		{"enabled=false,interval=12", false},
+	} {
+		flags := "networkLatencyExporter.install=true,networkLatencyExporter.serviceMonitor." + strings.ReplaceAll(tc.settings, ",", ",networkLatencyExporter.serviceMonitor.")
+		cmd := exec.Command("helm", "template", "test", "../../charts/qubership-monitoring-operator", "--set", flags, "--show-only", "templates/operator/platformmonitoring.yaml")
+		out, err := cmd.CombinedOutput()
+		if tc.valid {
+			require.NoError(t, err, "%s", out)
+			require.Contains(t, string(out), "1.5s")
+			require.Contains(t, string(out), "0.5s")
+		} else {
+			require.Error(t, err, tc.settings)
+			require.Contains(t, string(out), "serviceMonitor")
+		}
+	}
 }

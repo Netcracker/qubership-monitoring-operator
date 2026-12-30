@@ -27,6 +27,10 @@ create the external account under a different name first. The controller rejects
 refuses to treat its own account as external. With `serviceAccount.create=false`, an explicitly empty
 name selects `default`. Set an explicit name when creating a cluster binding. Review its permissions first.
 
+For a managed account, Helm creates the ClusterRoleBinding without subjects. The operator adds the
+configured account after verifying its ownership through the Kubernetes API. Disabling the exporter
+in PlatformMonitoring revokes this grant. For an external account, Helm sets the subject directly.
+
 Helm authorizes the selected external account and image in the operator Deployment. For a direct CR
 with `createServiceAccount: false`, an administrator must set `NETWORK_LATENCY_EXPORTER_EXTERNAL_ACCOUNT`
 on the operator to `<namespace>/<CR name>/<service account>@<exporter image>`. Use a dedicated account

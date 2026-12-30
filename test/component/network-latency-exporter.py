@@ -175,6 +175,10 @@ def check_node_binding(account, managed, allowed, *settings):
     ], capture_output=True, text=True, check=False)
     if allowed:
         assert result.returncode == 0 and "kind: ClusterRoleBinding" in result.stdout, result.stderr
+        if managed:
+            assert "subjects:" not in result.stdout, result.stdout
+        else:
+            assert "subjects:" in result.stdout and f"name: {account}\n" in result.stdout, result.stdout
     else:
         assert result.returncode != 0 and "Refusing to bind node access" in result.stderr, result.stderr
 
@@ -184,6 +188,8 @@ def run():
         upgrade(args.upgrade_from)
     else:
         check_node_binding(name, managed=True, allowed=True)
+        for account in ("monitoring-tests", "monitoring-node-exporter", "monitoring-alertmanager"):
+            check_node_binding(account, managed=True, allowed=True)
         for sibling in ("blackboxExporter", "jsonExporter"):
             settings = ("--set", f"{sibling}.install=true,{sibling}.name=shared-exporter")
             check_node_binding("shared-exporter", True, False, *settings)
