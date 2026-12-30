@@ -592,6 +592,12 @@ func TestChildCreationRollsBackOnStatusConflict(t *testing.T) {
 			concurrent.Labels["revision"] = "newer"
 			return c.Update(ctx, concurrent)
 		},
+		Delete: func(ctx context.Context, cc client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			options := (&client.DeleteOptions{}).ApplyOptions(opts)
+			require.NotNil(t, options.Preconditions)
+			require.Equal(t, &child.UID, options.Preconditions.UID)
+			return cc.Delete(ctx, obj, opts...)
+		},
 	})
 	child = service(pm)
 	require.Error(t, r.createChild(ctx, pm, child))
@@ -608,9 +614,10 @@ func TestLostDaemonSetCreateResponseBlocksDisablement(t *testing.T) {
 	pm := &mon.PlatformMonitoring{ObjectMeta: metav1.ObjectMeta{Name: "pm", Namespace: "monitoring"}}
 	c := uidClient{fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(pm).Build()}
 	require.NoError(t, c.Create(ctx, pm))
+	var delayed client.Object
 	lost := interceptor.NewClient(c.Client.(client.WithWatch), interceptor.Funcs{
 		Create: func(ctx context.Context, _ client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-			require.NoError(t, c.Create(ctx, obj.DeepCopyObject().(client.Object), opts...))
+			delayed = obj.DeepCopyObject().(client.Object)
 			return context.DeadlineExceeded
 		},
 	})
@@ -624,11 +631,134 @@ func TestLostDaemonSetCreateResponseBlocksDisablement(t *testing.T) {
 	state, err := r.Run(ctx, reloaded)
 	require.ErrorContains(t, err, "unconfirmed creation of DaemonSet/latency")
 	require.NotEqual(t, "Disabled", state)
+	require.Contains(t, reloaded.Status.NetworkLatencyExporterUIDs, "DaemonSet/latency")
+	require.NoError(t, c.Create(ctx, delayed))
+	for range 2 {
+		state, err = r.Run(ctx, reloaded)
+		require.ErrorContains(t, err, "unconfirmed creation")
+		require.NotEqual(t, "Disabled", state)
+	}
 	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(ds), ds))
 	require.False(t, owned(reloaded, ds))
 	require.NoError(t, c.Delete(ctx, ds))
+	_, err = r.Run(ctx, reloaded)
+	require.ErrorContains(t, err, "unconfirmed creation")
+	// An administrator confirmed the request completed and removed the verified child.
+	delete(reloaded.Status.NetworkLatencyExporterUIDs, "DaemonSet/latency")
+	require.NoError(t, c.Status().Update(ctx, reloaded))
 	state, err = r.Run(ctx, reloaded)
 	require.NoError(t, err)
 	require.Equal(t, "Disabled", state)
 	require.Empty(t, reloaded.Status.NetworkLatencyExporterUIDs)
+}
+
+func TestManagedBindingDeployment(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("Helm required for stack integration")
+	}
+	for _, name := range []string{"network-latency-exporter", "custom"} {
+		t.Run(name, func(t *testing.T) {
+			args := []string{"template", "test", "../../charts/qubership-monitoring-operator", "--namespace", "monitoring",
+				"--set", "networkLatencyExporter.install=true", "--show-only", "templates/operator/deployment.yaml",
+				"--show-only", "charts/networkLatencyExporter/templates/clusterrolebinding.yaml"}
+			if name == "custom" {
+				args = append(args, "--set", "networkLatencyExporter.name=custom")
+			}
+			out, err := exec.Command("helm", args...).Output()
+			require.NoError(t, err)
+			var deployment apps.Deployment
+			var binding rbac.ClusterRoleBinding
+			for _, doc := range strings.Split(string(out), "\n---") {
+				var meta metav1.TypeMeta
+				require.NoError(t, yaml.Unmarshal([]byte(doc), &meta))
+				switch meta.Kind {
+				case "Deployment":
+					require.NoError(t, yaml.Unmarshal([]byte(doc), &deployment))
+				case "ClusterRoleBinding":
+					require.NoError(t, yaml.Unmarshal([]byte(doc), &binding))
+				}
+			}
+			require.Equal(t, "monitoring-"+name, binding.Name)
+			var names []string
+			for _, container := range deployment.Spec.Template.Spec.Containers {
+				if container.Name == "monitoring-operator" {
+					for _, env := range container.Env {
+						if env.Name == bindingEnv {
+							names = append(names, env.Value)
+						}
+					}
+				}
+			}
+			require.Equal(t, []string{binding.Name}, names)
+		})
+	}
+}
+
+func TestPausedGrantRecovery(t *testing.T) {
+	const name = "ns-exporter"
+	t.Setenv(bindingEnv, name)
+	for _, change := range []string{"timeout", "503", "replacement", "parent", "authorization", "empty"} {
+		t.Run(change, func(t *testing.T) {
+			ctx := t.Context()
+			pm := &mon.PlatformMonitoring{ObjectMeta: metav1.ObjectMeta{Name: "pm", Namespace: "ns", UID: "parent"}}
+			pm.Spec.NetworkLatencyExporter = &mon.NetworkLatencyExporter{Install: true, Paused: true, Name: "sa"}
+			pm.Status.NetworkLatencyExporterUIDs = map[string]string{"ServiceAccount/sa": "original"}
+			sa := &core.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "sa", Namespace: "ns", UID: "original",
+				OwnerReferences: []metav1.OwnerReference{{UID: pm.UID, Controller: ptr.To(true)}}}}
+			subjects := []rbac.Subject{{Kind: "ServiceAccount", Namespace: "ns", Name: "sa"}}
+			binding := &rbac.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name, Annotations: map[string]string{
+				accountKey: "ns/pm/sa", parentKey: string(pm.UID)}}, RoleRef: exporterRole(name), Subjects: subjects}
+			c := fake.NewClientBuilder().WithObjects(sa, binding).Build()
+			failure := context.DeadlineExceeded
+			if change == "503" {
+				failure = apierrors.NewServiceUnavailable("unavailable")
+			}
+			reader := interceptor.NewClient(c, interceptor.Funcs{
+				Get: func(ctx context.Context, cc client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*core.ServiceAccount); ok {
+						return failure
+					}
+					return cc.Get(ctx, key, obj, opts...)
+				},
+			})
+			r := Reconciler{ComponentReconciler: &utils.ComponentReconciler{Client: c}, APIReader: reader}
+			key := client.ObjectKeyFromObject(pm)
+			readBinding := func() *rbac.ClusterRoleBinding {
+				b := &rbac.ClusterRoleBinding{}
+				require.NoError(t, c.Get(ctx, client.ObjectKey{Name: name}, b))
+				return b
+			}
+			for range 2 {
+				require.ErrorIs(t, r.RevokeStaleGrant(ctx, key, pm), failure)
+				binding = readBinding()
+				require.Empty(t, binding.Subjects)
+				require.NotEmpty(t, binding.Annotations[retryKey])
+			}
+			switch change {
+			case "replacement":
+				require.NoError(t, c.Delete(ctx, sa))
+				sa.UID, sa.ResourceVersion = "new", ""
+				require.NoError(t, c.Create(ctx, sa))
+			case "parent":
+				pm.UID = "new"
+			case "authorization":
+				binding.Annotations[accountKey] = "ns/pm/other"
+				require.NoError(t, c.Update(ctx, binding))
+			case "empty":
+				delete(binding.Annotations, retryKey)
+				require.NoError(t, c.Update(ctx, binding))
+			}
+			r.APIReader = c
+			for range 2 {
+				require.NoError(t, r.RevokeStaleGrant(ctx, key, pm))
+				binding = readBinding()
+				require.NotContains(t, binding.Annotations, retryKey)
+				if change == "timeout" || change == "503" {
+					require.Equal(t, subjects, binding.Subjects)
+				} else {
+					require.Empty(t, binding.Subjects)
+				}
+			}
+		})
+	}
 }

@@ -112,15 +112,21 @@ If Kubernetes creates a resource but the response is lost, the exporter conditio
 `unconfirmed creation`. An empty value in `status.networkLatencyExporterUIDs` identifies the pending
 `Kind/name`. The operator cannot safely adopt or delete that object without its original UID.
 
-1. Inspect the reported resource and PlatformMonitoring in the same namespace. Use Kubernetes audit
-   records to compare the original create response UID with the live UID. Names and labels alone
-   cannot establish ownership.
-2. If the UIDs match, have a cluster administrator delete only that verified resource with a UID
-   precondition. If it belongs to another component, leave it intact and choose a distinct exporter
-   name. An administrator can remove only the confirmed foreign object's pending entry through the
-   PlatformMonitoring status subresource. If ownership is unclear, stop and investigate.
-3. Resume reconciliation if paused. Verify that the pending entry clears on disablement or contains
-   the newly created UID when enabled. Check the exporter condition again.
+1. Check Kubernetes audit records for the outcome of the original create request. A missing resource
+   alone is inconclusive because the request may still complete. If the outcome is unclear, stop and investigate.
+2. If the request succeeded, compare the response UID with the live UID in the same namespace.
+   Have a cluster administrator delete only a verified match with a UID precondition. Leave any
+   replacement intact and choose a distinct exporter name if needed.
+3. Once the request has finished and the original object is gone, have an administrator remove only
+   the corresponding empty entry through the PlatformMonitoring status subresource. Check the resource
+   version and empty value in the same patch to avoid overwriting a concurrent update.
+4. Resume reconciliation if paused. Verify the exporter condition and, if enabled, the new resource UID.
+
+## Node access while paused
+
+If the operator cannot read a managed ServiceAccount, it suspends the existing node discovery grant
+and retries verification even while the exporter is paused. It restores the grant only when the
+PlatformMonitoring and ServiceAccount UIDs still match and the Helm binding still approves that account.
 
 ## Parameters
 

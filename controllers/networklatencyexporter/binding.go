@@ -2,6 +2,7 @@ package networklatencyexporter
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -17,6 +18,7 @@ import (
 const (
 	bindingEnv = "NETWORK_LATENCY_EXPORTER_BINDING"
 	accountKey = "monitoring.netcracker.com/network-latency-account"
+	retryKey   = "monitoring.netcracker.com/network-latency-suspended-account"
 	parentKey  = "monitoring.netcracker.com/network-latency-parent-uid"
 )
 
@@ -33,18 +35,46 @@ func (r Reconciler) RevokeStaleGrant(ctx context.Context, key client.ObjectKey, 
 	}
 	prefix := key.Namespace + "/" + key.Name + "/"
 	sa, managed := strings.CutPrefix(binding.Annotations[accountKey], prefix)
-	if !managed || binding.RoleRef != exporterRole(name) || len(binding.Subjects) == 0 {
+	if !managed || binding.RoleRef != exporterRole(name) {
 		return nil
 	}
-	if cr != nil && cr.DeletionTimestamp.IsZero() && cr.Spec.NetworkLatencyExporter != nil &&
-		binding.Annotations[parentKey] == string(cr.UID) {
-		// Pausing preserves a valid grant, never a grant to a replacement identity.
-		subjects, err := nodeSubjects(ctx, r.APIReader, cr, sa)
-		if err == nil && slices.Equal(binding.Subjects, subjects) {
-			return nil
-		}
+	if len(binding.Subjects) == 0 && binding.Annotations[retryKey] == "" {
+		return nil
 	}
-	return r.writeGrant(ctx, binding, nil, "")
+	if cr == nil || !cr.DeletionTimestamp.IsZero() || cr.Spec.NetworkLatencyExporter == nil ||
+		binding.Annotations[parentKey] != string(cr.UID) {
+		return r.writeGrant(ctx, binding, nil, "")
+	}
+	return r.verifyGrant(ctx, binding, cr, sa)
+}
+
+// A failed read suspends an existing grant. An empty binding without a matching
+// suspension is never a request to grant access to a paused exporter.
+func (r Reconciler) verifyGrant(ctx context.Context, binding *rbac.ClusterRoleBinding, cr *mon.PlatformMonitoring, sa string) error {
+	uid := cr.Status.NetworkLatencyExporterUIDs["ServiceAccount/"+sa]
+	identity := binding.Annotations[accountKey] + "@" + uid
+	retry := binding.Annotations[retryKey]
+	expected := []rbac.Subject{{Kind: "ServiceAccount", Namespace: cr.Namespace, Name: sa}}
+	previous := slices.Equal(binding.Subjects, expected)
+	suspended := len(binding.Subjects) == 0 && retry == identity
+	if uid == "" || (!previous && !suspended) {
+		return r.writeGrant(ctx, binding, nil, "")
+	}
+	account := &core.ServiceAccount{}
+	err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: cr.Namespace, Name: sa}, account)
+	if err != nil && !apierrors.IsNotFound(err) {
+		if suspended {
+			return err
+		}
+		// Save the authorization and revoke the subject in the same API write.
+		binding.Subjects = nil
+		binding.Annotations[retryKey] = identity
+		return errors.Join(err, r.Client.Update(ctx, binding))
+	}
+	if err != nil || !owned(cr, account) || !account.DeletionTimestamp.IsZero() {
+		return r.writeGrant(ctx, binding, nil, "")
+	}
+	return r.writeGrant(ctx, binding, expected, string(cr.UID))
 }
 
 func exporterRole(name string) rbac.RoleRef {
@@ -88,9 +118,10 @@ func (r Reconciler) writeGrant(ctx context.Context, binding *rbac.ClusterRoleBin
 	if len(subjects) == 0 {
 		uid = ""
 	}
-	if slices.Equal(binding.Subjects, subjects) && binding.Annotations[parentKey] == uid {
+	if slices.Equal(binding.Subjects, subjects) && binding.Annotations[parentKey] == uid && binding.Annotations[retryKey] == "" {
 		return nil
 	}
+	delete(binding.Annotations, retryKey)
 	if uid == "" {
 		delete(binding.Annotations, parentKey)
 	} else {

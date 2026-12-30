@@ -93,7 +93,7 @@ func (r Reconciler) Run(ctx context.Context, cr *mon.PlatformMonitoring) (string
 		if err := r.Client.Get(ctx, client.ObjectKey{Namespace: cr.Namespace, Name: sa}, account); err != nil {
 			return "", fmt.Errorf("external ServiceAccount %q: %w", sa, err)
 		}
-		if err := pendingCreation(cr, account); err != nil {
+		if err := pendingCreation(cr, childKey(account)); err != nil {
 			return "", err
 		}
 		if owned(cr, account) || !account.DeletionTimestamp.IsZero() {
@@ -252,6 +252,11 @@ func (r Reconciler) createChild(ctx context.Context, cr *mon.PlatformMonitoring,
 		return err
 	}
 	if err := r.Client.Create(ctx, obj); err != nil {
+		// A definitive rejection leaves no outstanding write to guard.
+		if apierrors.IsInvalid(err) || apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) ||
+			apierrors.IsBadRequest(err) || apierrors.IsAlreadyExists(err) || apierrors.IsTooManyRequests(err) {
+			delete(cr.Status.NetworkLatencyExporterUIDs, key)
+		}
 		return err
 	}
 	uid := string(obj.GetUID())
@@ -284,8 +289,7 @@ func (r Reconciler) recordUID(ctx context.Context, cr *mon.PlatformMonitoring, k
 	return nil
 }
 
-func pendingCreation(cr *mon.PlatformMonitoring, obj client.Object) error {
-	key := childKey(obj)
+func pendingCreation(cr *mon.PlatformMonitoring, key string) error {
 	if uid, ok := cr.Status.NetworkLatencyExporterUIDs[key]; ok && uid == "" {
 		return fmt.Errorf("unconfirmed creation of %s: verify ownership before manual recovery", key)
 	}
@@ -306,6 +310,9 @@ func mark(cr *mon.PlatformMonitoring, obj client.Object) bool {
 }
 
 func ensure[T client.Object](ctx context.Context, r Reconciler, cr *mon.PlatformMonitoring, want T, sync func(T, T) bool) (T, error) {
+	if err := pendingCreation(cr, childKey(want)); err != nil {
+		return want, err
+	}
 	mark(cr, want)
 	live := want.DeepCopyObject().(T)
 	key := client.ObjectKeyFromObject(want)
@@ -323,9 +330,6 @@ func ensure[T client.Object](ctx context.Context, r Reconciler, cr *mon.Platform
 	if !live.GetDeletionTimestamp().IsZero() {
 		return live, fmt.Errorf("%T %s is terminating", live, key)
 	}
-	if err := pendingCreation(cr, live); err != nil {
-		return live, err
-	}
 	if !owned(cr, live) {
 		return live, fmt.Errorf("refusing to take over %T %s", live, key)
 	}
@@ -340,6 +344,10 @@ func ensure[T client.Object](ctx context.Context, r Reconciler, cr *mon.Platform
 func (r Reconciler) prune(ctx context.Context, cr *mon.PlatformMonitoring, served bool, name, sa, sm string) error {
 	keep := map[string]string{"DaemonSet": name, "Service": name, "ServiceAccount": sa, "ServiceMonitor": sm}
 	for key := range cr.Status.NetworkLatencyExporterUIDs {
+		// NotFound cannot prove that a timed-out Create will not commit later.
+		if err := pendingCreation(cr, key); err != nil {
+			return err
+		}
 		kind, child, ok := strings.Cut(key, "/")
 		if !ok || child == "" {
 			continue
@@ -378,9 +386,6 @@ func (r Reconciler) removeChild(ctx context.Context, cr *mon.PlatformMonitoring,
 	}
 	if err := reader.Get(ctx, client.ObjectKey{Namespace: cr.Namespace, Name: name}, obj); err != nil {
 		return client.IgnoreNotFound(err)
-	}
-	if err := pendingCreation(cr, obj); err != nil {
-		return err
 	}
 	if !owned(cr, obj) {
 		return nil
