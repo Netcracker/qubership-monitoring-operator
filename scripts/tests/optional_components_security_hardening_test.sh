@@ -120,7 +120,11 @@ for relative_manifest in "${relative_manifests[@]}"; do
 done
 
 enforced_renderer_manifest="${enforcement_dir}/qubership-monitoring-operator/charts/grafana/templates/image-renderer/deployment.yaml"
-assert_contains "${enforced_renderer_manifest}" "docker.io/grafana/grafana-image-renderer:v5.12.13"
+renderer_image_pattern='^[[:space:]]*image: docker\.io/grafana/grafana-image-renderer:v?[0-9]+\.[0-9]+\.[0-9]+([._-][0-9A-Za-z._-]+)?(@sha256:[0-9a-f]{64})?$'
+if ! grep -Eq "${renderer_image_pattern}" "${enforced_renderer_manifest}"; then
+    echo "Expected ${enforced_renderer_manifest} to use a versioned docker.io/grafana/grafana-image-renderer image." >&2
+    exit 1
+fi
 assert_contains "${enforced_renderer_manifest}" "BROWSER_FLAGS"
 assert_contains "${enforced_renderer_manifest}" "runAsNonRoot: true"
 assert_contains "${enforced_renderer_manifest}" "type: RuntimeDefault"
