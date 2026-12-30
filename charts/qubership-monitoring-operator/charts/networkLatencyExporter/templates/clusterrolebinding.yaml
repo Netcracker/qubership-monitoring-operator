@@ -27,6 +27,9 @@ metadata:
     monitoring.netcracker.com/network-latency-account: {{ printf "%s/platformmonitoring/%s" .Release.Namespace .Values.serviceAccount.name | quote }}
   {{- end }}
   labels:
+    {{- if .Values.serviceAccount.create }}
+    monitoring.netcracker.com/installation-namespace: {{ .Release.Namespace | quote }}
+    {{- end }}
     {{- include "monitoring.labels" (dict "ctx" . "name" (include "networkLatencyExporter.rbac.fullname" .)) | nindent 4 }}
 {{- /* Leave managed subjects to the controller after it verifies the live account. */}}
 {{- if not .Values.serviceAccount.create }}

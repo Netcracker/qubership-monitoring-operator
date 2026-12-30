@@ -285,6 +285,11 @@ func (r *PlatformMonitoringReconciler) mapClusterScopedToPlatformMonitoring(ctx 
 	if ns == "" {
 		return nil
 	}
+	// A managed binding can outlive its parent while the operator is offline.
+	// Route its initial watch event even when the namespace contains no CR.
+	if _, ok := obj.(*rbacv1.ClusterRoleBinding); ok && obj.GetName() != "" && obj.GetName() == os.Getenv("NETWORK_LATENCY_EXPORTER_BINDING") {
+		return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: ns, Name: "platformmonitoring"}}}
+	}
 	return r.requestsForPlatformMonitoringsInNamespace(ctx, ns)
 }
 

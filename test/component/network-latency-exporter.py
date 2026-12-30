@@ -177,6 +177,8 @@ def check_node_binding(account, managed, allowed, *settings):
         assert result.returncode == 0 and "kind: ClusterRoleBinding" in result.stdout, result.stderr
         if managed:
             assert "subjects:" not in result.stdout, result.stdout
+            label = f'monitoring.netcracker.com/installation-namespace: "{namespace}"'
+            assert label in result.stdout, result.stdout
         else:
             assert "subjects:" in result.stdout and f"name: {account}\n" in result.stdout, result.stdout
     else:

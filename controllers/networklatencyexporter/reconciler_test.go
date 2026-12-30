@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -415,7 +416,9 @@ func TestBindingChecksLiveAccount(t *testing.T) {
 	}
 	t.Setenv("NETWORK_LATENCY_EXPORTER_BINDING", binding.Name)
 	live := fake.NewClientBuilder().WithObjects(binding, account).Build()
-	cache := fake.NewClientBuilder().WithObjects(cached).Build()
+	cache := fake.NewClientBuilder().WithReturnManagedFields().Build()
+	require.NoError(t, cache.Create(ctx, cached, client.FieldOwner(accountManager(pm))))
+	require.True(t, owned(pm, cached))
 	r := Reconciler{APIReader: live, ComponentReconciler: &utils.ComponentReconciler{Client: staleAccountClient{Client: live, cache: cache}}}
 	require.ErrorContains(t, r.syncNodeAccess(ctx, pm, "sa"), "refusing node access")
 	require.NoError(t, live.Get(ctx, client.ObjectKeyFromObject(binding), binding))
@@ -457,6 +460,64 @@ func TestServiceMonitorTimingValidation(t *testing.T) {
 		} else {
 			require.Error(t, err, tc.settings)
 			require.Contains(t, string(out), "serviceMonitor")
+		}
+	}
+}
+
+func TestSiblingAccountCannotBeAdoptedOrPruned(t *testing.T) {
+	ctx := t.Context()
+	pm := &mon.PlatformMonitoring{ObjectMeta: metav1.ObjectMeta{Name: "pm", Namespace: "monitoring", UID: "pm-id"}}
+	for _, name := range []string{"monitoring-kube-state-metrics", "monitoring-node-exporter", "monitoring-alertmanager", "other"} {
+		sa := &core.ServiceAccount{ObjectMeta: metadata(pm, name)}
+		sa.OwnerReferences = []metav1.OwnerReference{{UID: pm.UID, Controller: ptr.To(true)}}
+		mark(pm, sa)
+		require.False(t, owned(pm, sa))
+		if name != "other" {
+			sa.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: accountManager(pm), Operation: metav1.ManagedFieldsOperationUpdate}}
+			require.False(t, owned(pm, sa))
+			require.True(t, reservedAccount(pm.Namespace, name))
+		}
+		sa.ManagedFields = nil
+		c := fake.NewClientBuilder().WithObjects(sa).Build()
+		r := Reconciler{APIReader: c, ComponentReconciler: &utils.ComponentReconciler{Client: c}}
+		_, err := ensure(ctx, r, pm, sa, utils.SyncLabels[*core.ServiceAccount])
+		require.ErrorContains(t, err, "refusing to take over")
+		require.NoError(t, r.prune(ctx, pm, false, "", "", ""))
+		require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(sa), &core.ServiceAccount{}))
+	}
+}
+
+func TestManagedBindingChart(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("Helm required for stack integration")
+	}
+	for _, tc := range []struct {
+		set  string
+		bind bool
+	}{
+		{"name=custom", true},
+		{"serviceAccount.create=false", false},
+		{"rbac.createClusterRole=false", false},
+		{"rbac.createClusterRoleBinding=false", false},
+	} {
+		cmd := exec.Command("helm", "template", "test", "../../charts/qubership-monitoring-operator", "--namespace", "monitoring",
+			"--api-versions", "security.openshift.io/v1/SecurityContextConstraints", "--show-only", "templates/operator/clusterrole.yaml",
+			"--set", "networkLatencyExporter.install=true,networkLatencyExporter."+tc.set)
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		var role rbac.ClusterRole
+		require.NoError(t, yaml.Unmarshal(out, &role))
+		var grants []rbac.PolicyRule
+		for _, rule := range role.Rules {
+			if slices.Contains(rule.Verbs, "bind") {
+				grants = append(grants, rule)
+			}
+		}
+		if tc.bind {
+			require.Equal(t, []rbac.PolicyRule{{APIGroups: []string{rbac.GroupName}, Resources: []string{"clusterroles"},
+				ResourceNames: []string{"monitoring-custom"}, Verbs: []string{"bind"}}}, grants)
+		} else {
+			require.Empty(t, grants)
 		}
 	}
 }

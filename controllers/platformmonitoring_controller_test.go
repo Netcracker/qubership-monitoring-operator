@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	v1beta1ext "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1beta1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -36,6 +37,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	clientfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
@@ -614,6 +616,7 @@ func newStatusTestReconciler(
 	require.NoError(t, v1beta1ext.AddToScheme(scheme))
 	baseClient := clientfake.NewClientBuilder().
 		WithScheme(scheme).
+		WithReturnManagedFields().
 		WithStatusSubresource(&monv1.PlatformMonitoring{}).
 		WithObjects(objects...).
 		Build()
@@ -685,4 +688,41 @@ func TestReconcileNetworkLatencyExporterLifecycle(t *testing.T) {
 	for _, obj := range []client.Object{&appsv1.DaemonSet{}, &corev1.Service{}, &corev1.ServiceAccount{}, &promv1.ServiceMonitor{}} {
 		require.True(t, apierrors.IsNotFound(c.Get(ctx, child, obj)), "expected removal of %T", obj)
 	}
+}
+
+func TestDeletedExporterParentRetriesRevocation(t *testing.T) {
+	ctx := t.Context()
+	name := "monitoring-latency"
+	t.Setenv("NETWORK_LATENCY_EXPORTER_BINDING", name)
+	binding := &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Annotations: map[string]string{
+			"monitoring.netcracker.com/network-latency-account":    "monitoring/platformmonitoring/latency",
+			"monitoring.netcracker.com/network-latency-parent-uid": "old-uid",
+		}},
+		RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: name},
+		Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Namespace: "monitoring", Name: "latency"}},
+	}
+	r, c := newStatusTestReconciler(t, binding)
+	r.APIReader = c
+	r.Client = interceptor.NewClient(c.Client.(client.WithWatch), interceptor.Funcs{
+		Update: func(context.Context, client.WithWatch, client.Object, ...client.UpdateOption) error {
+			return fmt.Errorf("temporary binding error")
+		},
+	})
+	req := ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "monitoring", Name: "platformmonitoring"}}
+	_, err := r.Reconcile(ctx, req)
+	require.ErrorContains(t, err, "temporary binding error")
+	r.Client = c
+	_, err = r.Reconcile(ctx, req)
+	require.NoError(t, err)
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(binding), binding))
+	require.Empty(t, binding.Subjects)
+	binding.Annotations = nil
+	binding.Subjects = []rbacv1.Subject{{Kind: "ServiceAccount", Namespace: "monitoring", Name: "external"}}
+	require.NoError(t, c.Update(ctx, binding))
+	_, err = r.Reconcile(ctx, req)
+	require.NoError(t, err)
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(binding), binding))
+	require.Len(t, binding.Subjects, 1)
+	require.Equal(t, "external", binding.Subjects[0].Name)
 }

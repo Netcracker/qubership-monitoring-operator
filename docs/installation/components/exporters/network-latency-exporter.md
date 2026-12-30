@@ -28,8 +28,11 @@ refuses to treat its own account as external. With `serviceAccount.create=false`
 name selects `default`. Set an explicit name when creating a cluster binding. Review its permissions first.
 
 For a managed account, Helm creates the ClusterRoleBinding without subjects. The operator adds the
-configured account after verifying its ownership through the Kubernetes API. Disabling the exporter
-in PlatformMonitoring revokes this grant. For an external account, Helm sets the subject directly.
+configured account after verifying its creation by the exporter controller through the Kubernetes API.
+Use a dedicated name. The names of accounts used by sibling controllers remain reserved even when
+those components are paused. Disabling the exporter or deleting PlatformMonitoring revokes the grant.
+For an external account, Helm sets the subject directly. On OpenShift, if you supply your own ClusterRole,
+ensure the operator can bind that role when it manages the subject.
 
 Helm authorizes the selected external account and image in the operator Deployment. For a direct CR
 with `createServiceAccount: false`, an administrator must set `NETWORK_LATENCY_EXPORTER_EXTERNAL_ACCOUNT`

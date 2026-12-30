@@ -81,8 +81,8 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - name: Verify exporter values reach the workload
-        run: go test ./controllers/networklatencyexporter -run '^TestStackValuesReachWorkload' -count=1
+      - name: Run exporter controller and chart tests
+        run: go test ./controllers/networklatencyexporter -count=1
 
       - name: Set up Chart Testing
         uses: helm/chart-testing-action@720270857a28afd41e2426521a7801db09e9b510 # v2.9.0

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	mon "github.com/Netcracker/qubership-monitoring-operator/api/v1"
 	"github.com/Netcracker/qubership-monitoring-operator/controllers/utils"
@@ -50,6 +51,9 @@ func (r Reconciler) Run(ctx context.Context, cr *mon.PlatformMonitoring) (string
 		if !ptr.Deref(c.CreateServiceAccount, true) {
 			sa = "default"
 		}
+	}
+	if ptr.Deref(c.CreateServiceAccount, true) && reservedAccount(cr.Namespace, sa) {
+		return "", errors.Join(fmt.Errorf("ServiceAccount %q is reserved for another component", sa), r.syncNodeAccess(ctx, cr, ""))
 	}
 	openShift, err := r.IsOpenShift()
 	if err != nil {
@@ -203,9 +207,47 @@ func syncDaemonSet(existing, desired *apps.DaemonSet) bool {
 	)
 }
 
+// Sibling reconcilers use these names even after a pause or a later install.
+// Their shared PlatformMonitoring owner cannot establish exclusive access.
+func reservedAccount(namespace, name string) bool {
+	component, ok := strings.CutPrefix(name, namespace+"-")
+	if !ok {
+		return name == "default"
+	}
+	switch component {
+	case utils.PrometheusOperatorComponentName, utils.PrometheusComponentName, utils.AlertManagerComponentName,
+		utils.NodeExporterComponentName, utils.KubestatemetricsComponentName, utils.GrafanaOperatorComponentName,
+		utils.VmOperatorComponentName, utils.VmSingleComponentName, utils.VmClusterComponentName,
+		utils.VmAgentComponentName, utils.VmAlertComponentName, utils.VmAlertManagerComponentName, utils.VmAuthComponentName:
+		return true
+	}
+	return false
+}
+
+// Only the exporter create request sets this field manager. Sibling CR metadata
+// can copy labels and annotations, but cannot select the API request's manager.
+func accountManager(cr *mon.PlatformMonitoring) string {
+	return "network-latency-exporter-" + string(cr.UID)
+}
+
+func createdAccount(cr *mon.PlatformMonitoring, account *core.ServiceAccount) bool {
+	if reservedAccount(cr.Namespace, account.Name) {
+		return false
+	}
+	for _, entry := range account.ManagedFields {
+		if entry.Manager == accountManager(cr) && entry.Operation == metav1.ManagedFieldsOperationUpdate {
+			return true
+		}
+	}
+	return false
+}
+
 // The owner reference alone cannot distinguish other components of the same PlatformMonitoring.
 // Retain a second marker so an accidental label edit can be repaired.
 func owned(cr *mon.PlatformMonitoring, obj client.Object) bool {
+	if account, ok := obj.(*core.ServiceAccount); ok && !createdAccount(cr, account) {
+		return false
+	}
 	return metav1.IsControlledBy(obj, cr) && (obj.GetLabels()[ownerLabel] == string(cr.UID) || obj.GetAnnotations()[ownerLabel] == string(cr.UID))
 }
 
@@ -226,10 +268,18 @@ func ensure[T client.Object](ctx context.Context, r Reconciler, cr *mon.Platform
 	mark(cr, want)
 	live := want.DeepCopyObject().(T)
 	key := client.ObjectKeyFromObject(want)
-	err := r.Client.Get(ctx, key, live)
+	var reader client.Reader = r.Client
+	_, account := client.Object(want).(*core.ServiceAccount)
+	if account && r.APIReader != nil {
+		reader = r.APIReader
+	}
+	err := reader.Get(ctx, key, live)
 	if apierrors.IsNotFound(err) {
 		if err := controllerutil.SetControllerReference(cr, want, r.Scheme); err != nil {
 			return live, err
+		}
+		if account {
+			return want, r.Client.Create(ctx, want, client.FieldOwner(accountManager(cr)))
 		}
 		return want, r.Client.Create(ctx, want)
 	}

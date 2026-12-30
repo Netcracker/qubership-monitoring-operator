@@ -74,9 +74,15 @@ var _ = Describe("Network Latency Exporter", func() {
 			return result
 		}
 		Expect(subjects()).To(Equal([]rbac.Subject{{Kind: "ServiceAccount", Namespace: ns.Name, Name: child.Name}}))
+		// Editing only the binding subjects must be repairable without a spec change.
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(binding), binding)).To(Succeed())
+		Expect(binding.Annotations).To(HaveKeyWithValue("monitoring.netcracker.com/network-latency-parent-uid", string(pm.UID)))
+		binding.Subjects = nil
+		Expect(k8sClient.Update(ctx, binding)).To(Succeed())
 		before := versions()
 		run()
 		Expect(versions()).To(Equal(before))
+		Expect(subjects()).To(HaveLen(1))
 		ip := svc.Spec.ClusterIP
 		sm.Labels["release"] = "review-prom"
 		Expect(k8sClient.Update(ctx, sm)).To(Succeed())
@@ -88,6 +94,7 @@ var _ = Describe("Network Latency Exporter", func() {
 		Expect(k8sClient.Delete(ctx, sm)).To(Succeed())
 		run()
 		Expect(k8sClient.Get(ctx, child, sm)).To(MatchError(ContainSubstring("not found")))
+		Expect(subjects()).To(HaveLen(1))
 		pm.Spec.NetworkLatencyExporter.Paused = false
 		pm.Spec.NetworkLatencyExporter.PacketsNum = 17
 		Expect(k8sClient.Update(ctx, pm)).To(Succeed())
@@ -122,5 +129,16 @@ var _ = Describe("Network Latency Exporter", func() {
 		for _, o := range children {
 			Expect(k8sClient.Get(ctx, child, o)).To(MatchError(ContainSubstring("not found")))
 		}
+
+		pm.Spec.NetworkLatencyExporter = &mon.NetworkLatencyExporter{Install: true, Image: "test/latency:1"}
+		Expect(k8sClient.Update(ctx, pm)).To(Succeed())
+		run()
+		Expect(subjects()).To(HaveLen(1))
+		pm.Spec.NetworkLatencyExporter.Paused = true
+		Expect(k8sClient.Update(ctx, pm)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, pm)).To(Succeed())
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(subjects()).To(BeEmpty())
 	})
 })

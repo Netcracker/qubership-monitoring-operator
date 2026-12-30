@@ -105,16 +105,18 @@ func (r *PlatformMonitoringReconciler) Reconcile(context context.Context, reques
 	if r.APIReader != nil {
 		reader = r.APIReader
 	}
+	exporter := networklatencyexporter.Reconciler{APIReader: reader, ComponentReconciler: &utils.ComponentReconciler{Client: r.Client, Scheme: r.Scheme, Dc: r.DiscoveryClient, Log: r.Log}}
 	err := reader.Get(context, request.NamespacedName, customResourceInstance)
+	if errors.IsNotFound(err) {
+		return ctrl.Result{}, exporter.RevokeStaleGrant(context, request.NamespacedName, nil)
+	}
 	if err != nil {
-		if errors.IsNotFound(err) {
-			// Request object not found, could have been deleted after reconcile request.
-			// Owned objects are automatically garbage collected. For additional cleanup logic use finalizers.
-			// Return and don't requeue
-			return reconcile.Result{Requeue: false}, nil
-		}
-		// Error reading the object - requeue the request.
-		return reconcile.Result{}, err
+		return ctrl.Result{}, err
+	}
+	// Check the previous grant before any paused or failed component can short-circuit cleanup.
+	grantErr := exporter.RevokeStaleGrant(context, request.NamespacedName, customResourceInstance)
+	if !customResourceInstance.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, grantErr
 	}
 	managedPrometheusEnabled := managedPrometheusExplicitlyEnabled(customResourceInstance)
 	customResourceInstance.FillEmptyWithDefaults()
@@ -278,12 +280,12 @@ func (r *PlatformMonitoringReconciler) Reconcile(context context.Context, reques
 	// Only revisit an absent spec to clean up a previously managed exporter.
 	exporterPending := false
 	_, previousExporter := r.getCondition(customResourceInstance, networklatencyexporter.Reason)
-	if customResourceInstance.Spec.NetworkLatencyExporter != nil || previousExporter != nil {
-		var reconcileErr error
+	if customResourceInstance.Spec.NetworkLatencyExporter != nil || previousExporter != nil || grantErr != nil {
+		reconcileErr := grantErr
 		var state string
 		// Persist the cleanup marker before creating children. Status.Update replaces
 		// the object with the API response, so keep the effective defaults on our copy.
-		if cfg := customResourceInstance.Spec.NetworkLatencyExporter; cfg != nil && cfg.Install && !cfg.Paused && previousExporter == nil {
+		if cfg := customResourceInstance.Spec.NetworkLatencyExporter; reconcileErr == nil && cfg != nil && cfg.Install && !cfg.Paused && previousExporter == nil {
 			progress := customResourceInstance.DeepCopy()
 			reconcileErr = r.updateStatus(progress, "Progressing", "False", networklatencyexporter.Reason, "Network Latency Exporter: Progressing")
 			if reconcileErr == nil {
@@ -292,7 +294,6 @@ func (r *PlatformMonitoringReconciler) Reconcile(context context.Context, reques
 			}
 		}
 		if reconcileErr == nil {
-			exporter := networklatencyexporter.Reconciler{APIReader: r.APIReader, ComponentReconciler: &utils.ComponentReconciler{Client: r.Client, Scheme: r.Scheme, Dc: r.DiscoveryClient, Log: r.Log}}
 			state, reconcileErr = exporter.Run(context, customResourceInstance)
 		}
 		switch {

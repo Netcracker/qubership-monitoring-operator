@@ -437,3 +437,20 @@ func TestOwnIfServedSkipsMissingGVK(t *testing.T) {
 }
 
 var _ client.Object = &monv1.PlatformMonitoring{}
+
+func TestExporterBindingWatchWithoutParent(t *testing.T) {
+	t.Setenv("NETWORK_LATENCY_EXPORTER_BINDING", "monitoring-exporter")
+	binding := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{
+		Name: "monitoring-exporter", Labels: map[string]string{utils.InstallationNamespaceLabelKey: "monitoring"},
+	}, Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Namespace: "monitoring", Name: "exporter"}}}
+	changed := binding.DeepCopy()
+	changed.Subjects = nil
+	if !ownedChildPredicate().Update(event.UpdateEvent{ObjectOld: binding, ObjectNew: changed}) {
+		t.Fatal("subject drift was filtered")
+	}
+	r := &PlatformMonitoringReconciler{}
+	requests := r.mapClusterScopedToPlatformMonitoring(t.Context(), changed)
+	if len(requests) != 1 || requests[0].Namespace != "monitoring" || requests[0].Name != "platformmonitoring" {
+		t.Fatalf("unexpected binding routing: %v", requests)
+	}
+}
