@@ -113,6 +113,21 @@ graph TB
 - Helm 3.0+
 - kubectl configured for your cluster
 
+### Before upgrading from v0.89.0 with Network Latency Exporter enabled
+
+If the stack chart manages your exporter, **plan for a temporary gap in metrics collection**.
+Skip these steps for standalone installations or if the exporter is disabled.
+
+1. Upgrade the existing release with the v0.89.0 chart and your current values, setting
+   `networkLatencyExporter.install=false`. Wait for Helm to remove the exporter resources.
+2. Apply the updated PlatformMonitoring CRD and upgrade the stack with the exporter still disabled.
+   Pin `monitoringOperator.image` to a version with the exporter controller and wait for the rollout to finish.
+3. Upgrade again with the same operator image and your previous exporter settings. Set
+   `networkLatencyExporter.install=true` and `networkLatencyExporter.paused=false`.
+4. Check that the exporter is `Ready` in PlatformMonitoring and that Prometheus scrapes it again.
+
+See [rollback steps](docs/installation/components/exporters/network-latency-exporter.md#upgrade-and-verify).
+
 ### 1. Install or upgrade required CRDs
 
 Before upgrading from Prometheus Operator 0.93 to 0.94, check existing `ScrapeConfig` resources and update values that
