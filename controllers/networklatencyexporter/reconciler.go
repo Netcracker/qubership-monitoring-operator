@@ -49,6 +49,9 @@ func (r Reconciler) Run(ctx context.Context, cr *mon.PlatformMonitoring) (string
 		}
 		return "Disabled", discoveryErr
 	}
+	if reservedWorkloadName(cr.Namespace, c.Name, c.ServiceMonitor != nil && c.ServiceMonitor.Enabled) {
+		return "", fmt.Errorf("networkLatencyExporter.name %q conflicts with a resource managed by another controller", c.Name)
+	}
 	sa := c.ServiceAccountName
 	if sa == "" {
 		sa = c.Name
@@ -212,6 +215,26 @@ func syncDaemonSet(existing, desired *apps.DaemonSet) bool {
 		utils.SetIfChanged(&pod.Spec.Tolerations, want.Spec.Tolerations),
 		utils.SetIfChanged(&pod.Spec.NodeSelector, want.Spec.NodeSelector),
 	)
+}
+
+// Sibling uninstall handlers delete Services and ServiceMonitors by name
+// even when their components are disabled.
+func reservedWorkloadName(namespace, name string, monitorEnabled bool) bool {
+	switch name {
+	case utils.NodeExporterComponentName, utils.KubestatemetricsComponentName,
+		utils.PrometheusOperatorComponentName, utils.VmOperatorComponentName,
+		utils.AlertManagerComponentName, utils.PushgatewayComponentName:
+		return true
+	}
+	component, prefixed := strings.CutPrefix(name, namespace+"-")
+	if monitorEnabled && prefixed {
+		switch component {
+		case utils.NodeExporterComponentName, utils.KubestatemetricsComponentName,
+			utils.VmOperatorComponentName, utils.PushgatewayComponentName:
+			return true
+		}
+	}
+	return false
 }
 
 // Sibling reconcilers use these names even after a pause or a later install.

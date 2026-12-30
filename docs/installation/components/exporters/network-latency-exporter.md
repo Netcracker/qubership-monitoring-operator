@@ -34,6 +34,11 @@ even with `WATCH_BASED_RECONCILE=false` and `RECONCILIATION_INTERVAL=0`.
 For an external account, Helm sets the subject directly. On OpenShift, if you supply your own ClusterRole,
 ensure the operator can bind that role when it manages the subject.
 
+Choose a dedicated `networkLatencyExporter.name`. The operator rejects Service names reserved by
+other controllers, including `node-exporter` and `kube-state-metrics`, even when they are disabled.
+With ServiceMonitor enabled, also avoid their namespace-prefixed monitor names. Sibling controllers
+can delete these resources during cleanup.
+
 Helm authorizes the selected external account and image in the operator Deployment. For a direct CR
 with `createServiceAccount: false`, an administrator must set `NETWORK_LATENCY_EXPORTER_EXTERNAL_ACCOUNT`
 on the operator to `<namespace>/<CR name>/<service account>@<exporter image>`. Use a dedicated account

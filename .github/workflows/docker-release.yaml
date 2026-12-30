@@ -25,6 +25,7 @@ permissions: {}
 
 concurrency:
   group: operator-release-${{ inputs.dry-run }}
+  queue: max
   cancel-in-progress: false
 
 jobs:
@@ -99,6 +100,7 @@ jobs:
         component: ${{ fromJSON(needs.load-docker-build-components.outputs.plan) }}
     concurrency:
       group: publish-${{ matrix.component.name }}-${{ matrix.component.version }}
+      queue: max
       cancel-in-progress: false
     env:
       TAG: ${{ matrix.component.tag }}

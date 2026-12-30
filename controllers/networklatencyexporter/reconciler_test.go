@@ -667,7 +667,7 @@ func TestExporterDeploymentApprovals(t *testing.T) {
 		name, settings, binding string
 	}{
 		{"managed", "", "monitoring-network-latency-exporter"},
-		{"custom", "name=custom", "monitoring-custom"},
+		{"custom", "name=custom,networkLatencyExporter.serviceAccount.name=dedicated", "monitoring-custom"},
 		{"net-raw", "name=probe,networkLatencyExporter.rbac.allowNetRaw=true", "monitoring-probe"},
 		{"external", "serviceAccount.create=false,networkLatencyExporter.serviceAccount.name=existing", ""},
 		{"privileged", "rbac.privileged=true", "monitoring-network-latency-exporter"},
@@ -708,7 +708,14 @@ func TestExporterDeploymentApprovals(t *testing.T) {
 			if tc.binding != "" {
 				require.Equal(t, tc.binding, binding.Name)
 				require.Equal(t, binding.Name, env[bindingEnv])
+				account := "network-latency-exporter"
+				if tc.name == "custom" {
+					account = "dedicated"
+				}
+				require.Equal(t, "monitoring/platformmonitoring/"+account, binding.Annotations[accountKey])
 			} else {
+				require.NotEmpty(t, binding.Name)
+				require.NotContains(t, binding.Annotations, accountKey)
 				require.NotContains(t, env, bindingEnv)
 			}
 			if tc.name == "external" {
@@ -938,6 +945,35 @@ func TestExternalApprovalPreservesManagedOwnership(t *testing.T) {
 			require.NoError(t, err)
 			require.NotEmpty(t, pm.Status.NetworkLatencyExporterUIDs[key])
 			require.NotEqual(t, uid, pm.Status.NetworkLatencyExporterUIDs[key])
+		})
+	}
+}
+
+func TestSiblingResourceNamesRejectedBeforeCreation(t *testing.T) {
+	t.Setenv(bindingEnv, "")
+	for _, name := range []string{"node-exporter", "kube-state-metrics", "prometheus-operator", "victoriametrics-operator", "alertmanager", "pushgateway",
+		"monitoring-node-exporter", "monitoring-kube-state-metrics", "monitoring-victoriametrics-operator", "monitoring-pushgateway"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			pm := &mon.PlatformMonitoring{ObjectMeta: metav1.ObjectMeta{Name: "pm", Namespace: "monitoring", UID: "parent"}}
+			pm.Spec.NetworkLatencyExporter = &mon.NetworkLatencyExporter{
+				Name: name, Install: true, ServiceAccountName: "dedicated", Image: "example/latency:1",
+				ServiceMonitor: &mon.NetworkLatencyServiceMonitor{Enabled: strings.HasPrefix(name, "monitoring-")},
+			}
+			scheme := runtime.NewScheme()
+			for _, add := range []func(*runtime.Scheme) error{mon.AddToScheme, core.AddToScheme, apps.AddToScheme} {
+				require.NoError(t, add(scheme))
+			}
+			c := uidClient{fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(pm).WithObjects(pm).Build()}
+			r := Reconciler{ComponentReconciler: &utils.ComponentReconciler{Client: c, Scheme: scheme, Dc: &fakediscovery.FakeDiscovery{Fake: &ktesting.Fake{}}}, APIReader: c}
+			for range 2 {
+				_, err := r.Run(ctx, pm)
+				require.ErrorContains(t, err, "conflicts with a resource")
+				require.Empty(t, pm.Status.NetworkLatencyExporterUIDs)
+			}
+			if pm.Spec.NetworkLatencyExporter.ServiceMonitor.Enabled {
+				require.False(t, reservedWorkloadName(pm.Namespace, name, false))
+			}
 		})
 	}
 }
