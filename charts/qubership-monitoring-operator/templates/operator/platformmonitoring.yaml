@@ -8,6 +8,7 @@ metadata:
 spec:
   {{- $latency := .Values.networkLatencyExporter }}
   {{- if $latency.install }}
+  {{- include "monitoring.validateLatencyAccount" . }}
   {{- if .Release.IsUpgrade }}
   {{- $old := lookup "apps/v1" "DaemonSet" .Release.Namespace $latency.name }}
   {{- if and $old (eq (index (($old.metadata | default dict).annotations | default dict) "meta.helm.sh/release-name") .Release.Name) (not ($old.metadata | default dict).ownerReferences) }}

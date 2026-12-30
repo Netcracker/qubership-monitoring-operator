@@ -164,14 +164,14 @@ def upgrade(legacy):
     assert get(platform)["metadata"]["uid"] == uid
 
 
-def check_node_binding(account, managed, allowed):
+def check_node_binding(account, managed, allowed, *settings):
     # Use live lookups without creating any cluster permissions.
     result = subprocess.run([
         "helm", "template", "monitoring-operator", str(chart), "--dry-run=server", "-n", namespace,
         "-f", str(Path(__file__).with_suffix(".yaml")), "--set", "global.privilegedRights=true",
         "--set", "networkLatencyExporter.serviceAccount.create=" + str(managed).lower(),
         "--set-string", "networkLatencyExporter.serviceAccount.name=" + account,
-        "--show-only", "charts/networkLatencyExporter/templates/clusterrolebinding.yaml",
+        *settings, "--show-only", "charts/networkLatencyExporter/templates/clusterrolebinding.yaml",
     ], capture_output=True, text=True, check=False)
     if allowed:
         assert result.returncode == 0 and "kind: ClusterRoleBinding" in result.stdout, result.stderr
@@ -184,6 +184,10 @@ def run():
         upgrade(args.upgrade_from)
     else:
         check_node_binding(name, managed=True, allowed=True)
+        for sibling in ("blackboxExporter", "jsonExporter"):
+            settings = ("--set", f"{sibling}.install=true,{sibling}.name=shared-exporter")
+            check_node_binding("shared-exporter", True, False, *settings)
+            check_node_binding("shared-exporter", False, True, *settings)
         stack("install", chart, operator, True)
     cr = get(platform)
     assert cr["spec"]["networkLatencyExporter"]["image"] == exporter

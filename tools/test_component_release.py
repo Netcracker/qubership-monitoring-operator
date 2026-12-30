@@ -17,17 +17,28 @@ MODULE = MODULES[SCOPE]
 PREFIX = SCOPE + "/v"
 
 
+class RegisteredChartTests(unittest.TestCase):
+    def test_exporter_chart_and_image(self):
+        chart = Path(__file__).resolve().parents[1] / "charts/qubership-monitoring-operator/charts"
+        path = chart / "networkLatencyExporter/templates/_helpers.tpl"
+        self.assertEqual(release.helper(MODULE), path)
+        version = release.pin(MODULE)
+        expected = f'"ghcr.io/netcracker/qubership-network-latency-exporter:{version}"'
+        self.assertIn(expected, path.read_text(encoding="utf-8"))
+
+
 class ReleaseTests(unittest.TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        charts = patch.object(release, "CHARTS", Path(directory.name))
+        self.charts = Path(directory.name)
+        charts = patch.object(release, "CHARTS", self.charts)
         charts.start()
         self.addCleanup(charts.stop)
-        self.path = release.helper(MODULE)
+        self.path = self.charts / "networkLatencyExporter/templates/_helpers.tpl"
         self.path.parent.mkdir(parents=True)
         self.original = ('{{ if .Values.image }}{{ .Values.image }}{{ else }}"'
-                         + release.image(MODULE) + '2.9.0"{{ end }}')
+                         'ghcr.io/netcracker/qubership-network-latency-exporter:2.9.0"{{ end }}')
         self.path.write_text(self.original, encoding="utf-8")
 
     def test_operator_only(self):
@@ -39,12 +50,16 @@ class ReleaseTests(unittest.TestCase):
     @patch("subprocess.check_output", return_value="")
     def test_multiple_components_have_independent_versions(self, _git, _registry):
         other = dict(MODULE, scope="second", name="second-exporter", operatorChart="secondExporter")
-        path = release.helper(other)
+        path = self.charts / "secondExporter/templates/_helpers.tpl"
         path.parent.mkdir(parents=True)
-        path.write_text('"' + release.image(other) + '1.0.4"', encoding="utf-8")
+        path.write_text('"ghcr.io/netcracker/second-exporter:1.0.4"', encoding="utf-8")
         with patch.dict(MODULES, {"second": other}):
             entries = release.plan([SCOPE, "second"])
             self.assertEqual({e["scope"]: e["version"] for e in entries}, {SCOPE: "2.9.1", "second": "1.0.5"})
+            self.assertEqual({e["scope"]: e["image"] for e in entries}, {
+                SCOPE: "ghcr.io/netcracker/qubership-network-latency-exporter:2.9.1",
+                "second": "ghcr.io/netcracker/second-exporter:1.0.5",
+            })
             release.apply(entries)
             self.assertEqual(release.pin(other), "1.0.5")
             self.assertEqual(release.pin(MODULE), "2.9.1")
@@ -75,7 +90,7 @@ class ReleaseTests(unittest.TestCase):
                               json.dumps(dict(CONFIG, platforms="linux/other"))]
         for _ in range(2):
             item = release.plan_component(MODULE, tags, tags, ["2.9.1"])
-            self.assertEqual(item["image"], release.image(MODULE) + "2.9.2")
+            self.assertEqual(item["image"], "ghcr.io/netcracker/qubership-network-latency-exporter:2.9.2")
             self.assertTrue(item["reserve"])
 
     @patch("tools.component_release.component_is_current", return_value=True)
