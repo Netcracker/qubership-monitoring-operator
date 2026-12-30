@@ -93,6 +93,9 @@ func (r Reconciler) Run(ctx context.Context, cr *mon.PlatformMonitoring) (string
 		if err := r.Client.Get(ctx, client.ObjectKey{Namespace: cr.Namespace, Name: sa}, account); err != nil {
 			return "", fmt.Errorf("external ServiceAccount %q: %w", sa, err)
 		}
+		if err := pendingCreation(cr, account); err != nil {
+			return "", err
+		}
 		if owned(cr, account) || !account.DeletionTimestamp.IsZero() {
 			return "", fmt.Errorf("choose an existing external ServiceAccount instead of managed or terminating account %q", sa)
 		}
@@ -242,13 +245,27 @@ func (r Reconciler) createChild(ctx context.Context, cr *mon.PlatformMonitoring,
 	if err := controllerutil.SetControllerReference(cr, obj, r.Scheme); err != nil {
 		return err
 	}
+	// An empty UID is a durable creation intent. A timeout can mean the server
+	// committed the object even though we never received its UID.
+	key := childKey(obj)
+	if err := r.recordUID(ctx, cr, key, ""); err != nil {
+		return err
+	}
 	if err := r.Client.Create(ctx, obj); err != nil {
 		return err
 	}
-	key, uid := childKey(obj), string(obj.GetUID())
+	uid := string(obj.GetUID())
 	if uid == "" {
 		return fmt.Errorf("API returned no UID for %s", key)
 	}
+	if err := r.recordUID(ctx, cr, key, uid); err != nil {
+		rollback := r.Client.Delete(ctx, obj, client.Preconditions{UID: ptr.To(obj.GetUID())})
+		return errors.Join(err, client.IgnoreNotFound(rollback))
+	}
+	return nil
+}
+
+func (r Reconciler) recordUID(ctx context.Context, cr *mon.PlatformMonitoring, key, uid string) error {
 	// Checkpoint before using the child. Status.Update also refreshes Spec, so
 	// use a copy to preserve defaults applied by the parent reconciler.
 	next := cr.DeepCopy()
@@ -256,18 +273,23 @@ func (r Reconciler) createChild(ctx context.Context, cr *mon.PlatformMonitoring,
 		next.Status.NetworkLatencyExporterUIDs = make(map[string]string)
 	}
 	next.Status.NetworkLatencyExporterUIDs[key] = uid
-	err := r.Client.Status().Update(ctx, next)
-	if err == nil && next.Status.NetworkLatencyExporterUIDs[key] == uid {
-		cr.ResourceVersion = next.ResourceVersion
-		cr.Status = next.Status
-		return nil
+	if err := r.Client.Status().Update(ctx, next); err != nil {
+		return err
 	}
-	if err == nil {
-		err = fmt.Errorf("PlatformMonitoring CRD did not persist the UID for %s", key)
+	cr.ResourceVersion = next.ResourceVersion
+	cr.Status = next.Status
+	if saved, ok := cr.Status.NetworkLatencyExporterUIDs[key]; !ok || saved != uid {
+		return fmt.Errorf("PlatformMonitoring CRD did not persist the UID for %s", key)
 	}
-	// A conflict or outdated CRD must not leave a child we cannot identify.
-	rollback := r.Client.Delete(ctx, obj, client.Preconditions{UID: ptr.To(obj.GetUID())})
-	return errors.Join(err, client.IgnoreNotFound(rollback))
+	return nil
+}
+
+func pendingCreation(cr *mon.PlatformMonitoring, obj client.Object) error {
+	key := childKey(obj)
+	if uid, ok := cr.Status.NetworkLatencyExporterUIDs[key]; ok && uid == "" {
+		return fmt.Errorf("unconfirmed creation of %s: verify ownership before manual recovery", key)
+	}
+	return nil
 }
 
 func mark(cr *mon.PlatformMonitoring, obj client.Object) bool {
@@ -300,6 +322,9 @@ func ensure[T client.Object](ctx context.Context, r Reconciler, cr *mon.Platform
 	}
 	if !live.GetDeletionTimestamp().IsZero() {
 		return live, fmt.Errorf("%T %s is terminating", live, key)
+	}
+	if err := pendingCreation(cr, live); err != nil {
+		return live, err
 	}
 	if !owned(cr, live) {
 		return live, fmt.Errorf("refusing to take over %T %s", live, key)
@@ -353,6 +378,9 @@ func (r Reconciler) removeChild(ctx context.Context, cr *mon.PlatformMonitoring,
 	}
 	if err := reader.Get(ctx, client.ObjectKey{Namespace: cr.Namespace, Name: name}, obj); err != nil {
 		return client.IgnoreNotFound(err)
+	}
+	if err := pendingCreation(cr, obj); err != nil {
+		return err
 	}
 	if !owned(cr, obj) {
 		return nil

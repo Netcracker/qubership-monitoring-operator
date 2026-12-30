@@ -283,7 +283,7 @@ func (r *PlatformMonitoringReconciler) Reconcile(context context.Context, reques
 	// Only revisit an absent spec to clean up a previously managed exporter.
 	exporterPending := false
 	_, previousExporter := r.getCondition(customResourceInstance, networklatencyexporter.Reason)
-	if customResourceInstance.Spec.NetworkLatencyExporter != nil || previousExporter != nil || grantErr != nil {
+	if customResourceInstance.Spec.NetworkLatencyExporter != nil || previousExporter != nil || len(customResourceInstance.Status.NetworkLatencyExporterUIDs) > 0 || grantErr != nil {
 		reconcileErr := grantErr
 		var state string
 		// Persist the cleanup marker before creating children. Status.Update replaces
@@ -428,6 +428,11 @@ func (r *PlatformMonitoringReconciler) SetupWithManager(mgr ctrl.Manager) error 
 	// Use the normal queue so failed revocations retry even with child watches off.
 	if os.Getenv("NETWORK_LATENCY_EXPORTER_BINDING") != "" {
 		b = b.WatchesRawSource(source.Func(enqueueExporterParent))
+		// Revocation must also run when an owned account disappears after startup.
+		// The general watch set already covers accounts when enabled.
+		if !watchBasedReconcileEnabled() {
+			b = b.Owns(&corev1.ServiceAccount{})
+		}
 	}
 	if watchBasedReconcileEnabled() {
 		var err error

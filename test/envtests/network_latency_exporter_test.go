@@ -4,6 +4,7 @@ package envtests
 
 import (
 	"context"
+	"time"
 
 	mon "github.com/Netcracker/qubership-monitoring-operator/api/v1"
 	"github.com/Netcracker/qubership-monitoring-operator/controllers"
@@ -16,8 +17,12 @@ import (
 	rbac "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/config"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 )
 
 var _ = Describe("Network Latency Exporter", func() {
@@ -158,5 +163,85 @@ var _ = Describe("Network Latency Exporter", func() {
 		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(subjects()).To(BeEmpty())
+	})
+})
+
+var _ = Describe("Network Latency Exporter manager", func() {
+	It("revokes orphaned and replaced account grants without optional watches or repair timers", func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		ns := &core.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "grant-"}}
+		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(context.Background(), ns)).To(Succeed()) })
+		name := ns.Name + "-exporter"
+		key := client.ObjectKey{Name: name}
+		subject := rbac.Subject{Kind: "ServiceAccount", Namespace: ns.Name, Name: "exporter"}
+		binding := &rbac.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Annotations: map[string]string{
+				"monitoring.netcracker.com/network-latency-account":    ns.Name + "/platformmonitoring/exporter",
+				"monitoring.netcracker.com/network-latency-parent-uid": "deleted",
+			}},
+			RoleRef:  rbac.RoleRef{APIGroup: rbac.GroupName, Kind: "ClusterRole", Name: name},
+			Subjects: []rbac.Subject{subject},
+		}
+		Expect(k8sClient.Create(ctx, binding)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(context.Background(), binding)).To(Succeed()) })
+		GinkgoT().Setenv("WATCH_NAMESPACE", ns.Name)
+		GinkgoT().Setenv("NETWORK_LATENCY_EXPORTER_BINDING", name)
+		GinkgoT().Setenv("WATCH_BASED_RECONCILE", "false")
+		GinkgoT().Setenv("RECONCILIATION_INTERVAL", "0")
+		mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+			Scheme: scheme.Scheme, Metrics: metricsserver.Options{BindAddress: "0"},
+			Controller: ctrlconfig.Controller{SkipNameValidation: ptr.To(true)},
+			Cache:      cache.Options{DefaultNamespaces: map[string]cache.Config{ns.Name: {}}},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		r := &controllers.PlatformMonitoringReconciler{
+			Client: mgr.GetClient(), Scheme: mgr.GetScheme(), DiscoveryClient: discoveryClient, Config: cfg,
+		}
+		Expect(r.SetupWithManager(mgr)).To(Succeed())
+		stopped := make(chan error, 1)
+		go func() { stopped <- mgr.Start(ctx) }()
+		DeferCleanup(func() {
+			cancel()
+			Eventually(stopped, 30*time.Second).Should(Receive(BeNil()))
+		})
+		subjects := func() []rbac.Subject {
+			current := &rbac.ClusterRoleBinding{}
+			Expect(k8sClient.Get(ctx, key, current)).To(Succeed())
+			return current.Subjects
+		}
+		// No parent or namespaced children exist, so only the startup source can trigger this.
+		Eventually(subjects, 30*time.Second).Should(BeEmpty())
+
+		pm := &mon.PlatformMonitoring{ObjectMeta: metav1.ObjectMeta{Name: "platformmonitoring", Namespace: ns.Name}}
+		pm.Spec.NetworkLatencyExporter = &mon.NetworkLatencyExporter{Install: true, Paused: true, Image: "example:1"}
+		Expect(k8sClient.Create(ctx, pm)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(context.Background(), pm)).To(Succeed()) })
+		sa := &core.ServiceAccount{ObjectMeta: metav1.ObjectMeta{
+			Name: subject.Name, Namespace: ns.Name,
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(pm, mon.GroupVersion.WithKind("PlatformMonitoring"))},
+		}}
+		Expect(k8sClient.Create(ctx, sa)).To(Succeed())
+		Eventually(func() error {
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(pm), pm); err != nil {
+				return err
+			}
+			pm.Status.NetworkLatencyExporterUIDs = map[string]string{"ServiceAccount/exporter": string(sa.UID)}
+			return k8sClient.Status().Update(ctx, pm)
+		}, 30*time.Second).Should(Succeed())
+		Eventually(func() []mon.PlatformMonitoringCondition {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pm), pm)).To(Succeed())
+			return pm.Status.Conditions
+		}, 30*time.Second).Should(ContainElement(And(HaveField("Reason", nle.Reason), HaveField("Type", "Paused"))))
+		Expect(k8sClient.Get(ctx, key, binding)).To(Succeed())
+		binding.Annotations["monitoring.netcracker.com/network-latency-parent-uid"] = string(pm.UID)
+		binding.Subjects = []rbac.Subject{subject}
+		Expect(k8sClient.Update(ctx, binding)).To(Succeed())
+		Consistently(subjects, time.Second).Should(HaveLen(1))
+		Expect(k8sClient.Delete(ctx, sa)).To(Succeed())
+		replacement := &core.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: subject.Name, Namespace: ns.Name}}
+		Expect(k8sClient.Create(ctx, replacement)).To(Succeed())
+		Eventually(subjects, 30*time.Second).Should(BeEmpty())
 	})
 })

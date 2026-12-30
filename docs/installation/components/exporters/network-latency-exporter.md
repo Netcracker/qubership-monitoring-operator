@@ -29,6 +29,8 @@ PlatformMonitoring. The controller records each child UID at creation. It refuse
 a replacement object with the same name. Update the CRD before installing the new controller.
 Use a dedicated name. The names of accounts used by sibling controllers remain reserved even when
 those components are paused. Disabling the exporter or deleting PlatformMonitoring revokes the grant.
+When the operator manages a binding, it checks for stale grants at startup and watches owned ServiceAccounts
+even with `WATCH_BASED_RECONCILE=false` and `RECONCILIATION_INTERVAL=0`.
 For an external account, Helm sets the subject directly. On OpenShift, if you supply your own ClusterRole,
 ensure the operator can bind that role when it manages the subject.
 
@@ -103,6 +105,22 @@ Wait for cleanup, then repeat the Helm upgrade with `networkLatencyExporter.inst
 kubectl -n monitoring patch platformmonitoring platformmonitoring --type merge \
   -p '{"spec":{"networkLatencyExporter":{"paused":false,"install":false}}}'
 ```
+
+## Recover an unconfirmed creation
+
+If Kubernetes creates a resource but the response is lost, the exporter condition reports
+`unconfirmed creation`. An empty value in `status.networkLatencyExporterUIDs` identifies the pending
+`Kind/name`. The operator cannot safely adopt or delete that object without its original UID.
+
+1. Inspect the reported resource and PlatformMonitoring in the same namespace. Use Kubernetes audit
+   records to compare the original create response UID with the live UID. Names and labels alone
+   cannot establish ownership.
+2. If the UIDs match, have a cluster administrator delete only that verified resource with a UID
+   precondition. If it belongs to another component, leave it intact and choose a distinct exporter
+   name. An administrator can remove only the confirmed foreign object's pending entry through the
+   PlatformMonitoring status subresource. If ownership is unclear, stop and investigate.
+3. Resume reconciliation if paused. Verify that the pending entry clears on disablement or contains
+   the newly created UID when enabled. Check the exporter condition again.
 
 ## Parameters
 

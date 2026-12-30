@@ -28,6 +28,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/yaml"
 )
 
@@ -574,13 +575,60 @@ func TestChildCreationRollsBackOnStatusConflict(t *testing.T) {
 	pm.Spec.NetworkLatencyExporter = &mon.NetworkLatencyExporter{Name: "latency"}
 	c := uidClient{fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(pm).Build()}
 	require.NoError(t, c.Create(ctx, pm))
+	// Conflict before the intent is saved must prevent creation altogether.
 	stale := pm.DeepCopy()
 	pm.Labels = map[string]string{"revision": "new"}
 	require.NoError(t, c.Update(ctx, pm))
 	r := Reconciler{ComponentReconciler: &utils.ComponentReconciler{Client: c, Scheme: scheme}}
 	child := service(stale)
-	require.Error(t, r.createChild(ctx, stale, child))
+	require.True(t, apierrors.IsConflict(r.createChild(ctx, stale, child)))
+	require.Empty(t, child.UID)
+
+	// A conflict after Create must roll back only the UID returned by that call.
+	r.Client = interceptor.NewClient(c.Client.(client.WithWatch), interceptor.Funcs{
+		Create: func(ctx context.Context, _ client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			require.NoError(t, c.Create(ctx, obj, opts...))
+			concurrent := pm.DeepCopy()
+			concurrent.Labels["revision"] = "newer"
+			return c.Update(ctx, concurrent)
+		},
+	})
+	child = service(pm)
+	require.Error(t, r.createChild(ctx, pm, child))
 	require.NotEmpty(t, child.UID)
 	require.True(t, apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(child), &core.Service{})))
-	require.Empty(t, stale.Status.NetworkLatencyExporterUIDs)
+	require.Equal(t, map[string]string{"Service/latency": ""}, pm.Status.NetworkLatencyExporterUIDs)
+}
+
+func TestLostDaemonSetCreateResponseBlocksDisablement(t *testing.T) {
+	ctx := t.Context()
+	scheme := runtime.NewScheme()
+	require.NoError(t, mon.AddToScheme(scheme))
+	require.NoError(t, apps.AddToScheme(scheme))
+	pm := &mon.PlatformMonitoring{ObjectMeta: metav1.ObjectMeta{Name: "pm", Namespace: "monitoring"}}
+	c := uidClient{fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(pm).Build()}
+	require.NoError(t, c.Create(ctx, pm))
+	lost := interceptor.NewClient(c.Client.(client.WithWatch), interceptor.Funcs{
+		Create: func(ctx context.Context, _ client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			require.NoError(t, c.Create(ctx, obj.DeepCopyObject().(client.Object), opts...))
+			return context.DeadlineExceeded
+		},
+	})
+	r := Reconciler{ComponentReconciler: &utils.ComponentReconciler{Client: lost, Scheme: scheme,
+		Dc: &fakediscovery.FakeDiscovery{Fake: &ktesting.Fake{}}}, APIReader: c}
+	ds := &apps.DaemonSet{ObjectMeta: metadata(pm, "latency")}
+	require.ErrorIs(t, r.createChild(ctx, pm, ds), context.DeadlineExceeded)
+	reloaded := &mon.PlatformMonitoring{}
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(pm), reloaded))
+	require.Equal(t, map[string]string{"DaemonSet/latency": ""}, reloaded.Status.NetworkLatencyExporterUIDs)
+	state, err := r.Run(ctx, reloaded)
+	require.ErrorContains(t, err, "unconfirmed creation of DaemonSet/latency")
+	require.NotEqual(t, "Disabled", state)
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(ds), ds))
+	require.False(t, owned(reloaded, ds))
+	require.NoError(t, c.Delete(ctx, ds))
+	state, err = r.Run(ctx, reloaded)
+	require.NoError(t, err)
+	require.Equal(t, "Disabled", state)
+	require.Empty(t, reloaded.Status.NetworkLatencyExporterUIDs)
 }
