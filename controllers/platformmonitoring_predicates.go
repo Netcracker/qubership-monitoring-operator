@@ -47,10 +47,18 @@ func platformMonitoringPredicate() predicate.Predicate {
 func ownedChildPredicate() predicate.Predicate {
 	return predicate.Funcs{
 		CreateFunc: func(e event.CreateEvent) bool { return true },
-		DeleteFunc: func(e event.DeleteEvent) bool { return !e.DeleteStateUnknown },
+		DeleteFunc: func(e event.DeleteEvent) bool {
+			// A relist can reveal a missed deletion. Recheck name-based RBAC
+			// against the live account UID even if the cached object was stale.
+			_, account := e.Object.(*corev1.ServiceAccount)
+			return !e.DeleteStateUnknown || account
+		},
 		UpdateFunc: func(e event.UpdateEvent) bool {
 			if e.ObjectOld == nil || e.ObjectNew == nil {
 				return false
+			}
+			if _, account := e.ObjectOld.(*corev1.ServiceAccount); account && e.ObjectOld.GetUID() != e.ObjectNew.GetUID() {
+				return true
 			}
 			if e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration() {
 				return true

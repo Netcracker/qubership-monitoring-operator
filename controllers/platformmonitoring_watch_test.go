@@ -323,6 +323,19 @@ func TestWatchBasedReconcileEnv(t *testing.T) {
 	}
 }
 
+func TestOwnedChildPredicateAccountRelist(t *testing.T) {
+	p := ownedChildPredicate()
+	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "latency", Namespace: "monitoring", UID: "original"}}
+	if !p.Delete(event.DeleteEvent{Object: sa, DeleteStateUnknown: true}) {
+		t.Fatal("a missed ServiceAccount deletion must trigger live grant verification")
+	}
+	replacement := sa.DeepCopy()
+	replacement.UID = "replacement"
+	if !p.Update(event.UpdateEvent{ObjectOld: sa, ObjectNew: replacement}) {
+		t.Fatal("an account replaced between relists must trigger live grant verification")
+	}
+}
+
 func TestOwnedChildPredicateDeploymentDelete(t *testing.T) {
 	p := ownedChildPredicate()
 	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "grafana-operator", Namespace: "monitoring"}}

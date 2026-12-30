@@ -223,6 +223,12 @@ func reservedAccount(namespace, name string) bool {
 	if _, sa, ok := strings.Cut(rest, "/"); ok && ns == namespace && sa == name {
 		return true
 	}
+	return reservedStackAccount(namespace, name)
+}
+
+// External approval restricts new managed accounts. It cannot change ownership
+// of an account already created and tracked by this controller.
+func reservedStackAccount(namespace, name string) bool {
 	component, ok := strings.CutPrefix(name, namespace+"-")
 	if !ok {
 		return name == "default"
@@ -245,7 +251,7 @@ func childKey(obj client.Object) string {
 // Sibling controllers share the same parent and can copy user-provided metadata.
 // Only trust UIDs returned by Create and persisted through the status subresource.
 func owned(cr *mon.PlatformMonitoring, obj client.Object) bool {
-	if account, ok := obj.(*core.ServiceAccount); ok && reservedAccount(cr.Namespace, account.Name) {
+	if account, ok := obj.(*core.ServiceAccount); ok && reservedStackAccount(cr.Namespace, account.Name) {
 		return false
 	}
 	return obj.GetUID() != "" && cr.Status.NetworkLatencyExporterUIDs[childKey(obj)] == string(obj.GetUID()) &&

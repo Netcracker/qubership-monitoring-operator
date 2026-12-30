@@ -659,22 +659,30 @@ func TestLostDaemonSetCreateResponseBlocksDisablement(t *testing.T) {
 	require.Empty(t, reloaded.Status.NetworkLatencyExporterUIDs)
 }
 
-func TestManagedBindingDeployment(t *testing.T) {
+func TestExporterDeploymentApprovals(t *testing.T) {
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("Helm required for stack integration")
 	}
-	for _, name := range []string{"network-latency-exporter", "custom"} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, settings, binding string
+	}{
+		{"managed", "", "monitoring-network-latency-exporter"},
+		{"custom", "name=custom", "monitoring-custom"},
+		{"external", "serviceAccount.create=false,networkLatencyExporter.serviceAccount.name=existing", ""},
+		{"privileged", "rbac.privileged=true", "monitoring-network-latency-exporter"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			args := []string{"template", "test", "../../charts/qubership-monitoring-operator", "--namespace", "monitoring",
-				"--set", "networkLatencyExporter.install=true", "--show-only", "templates/operator/deployment.yaml",
+				"--set", "networkLatencyExporter.install=true,networkLatencyExporter.image=example/latency:1", "--show-only", "templates/operator/deployment.yaml",
 				"--show-only", "charts/networkLatencyExporter/templates/clusterrolebinding.yaml"}
-			if name == "custom" {
-				args = append(args, "--set", "networkLatencyExporter.name=custom")
+			if tc.settings != "" {
+				args = append(args, "--set", "networkLatencyExporter."+tc.settings)
 			}
 			out, err := exec.Command("helm", args...).Output()
 			require.NoError(t, err)
 			var deployment apps.Deployment
 			var binding rbac.ClusterRoleBinding
+			var approval core.ConfigMap
 			for _, doc := range strings.Split(string(out), "\n---") {
 				var meta metav1.TypeMeta
 				require.NoError(t, yaml.Unmarshal([]byte(doc), &meta))
@@ -683,20 +691,44 @@ func TestManagedBindingDeployment(t *testing.T) {
 					require.NoError(t, yaml.Unmarshal([]byte(doc), &deployment))
 				case "ClusterRoleBinding":
 					require.NoError(t, yaml.Unmarshal([]byte(doc), &binding))
+				case "ConfigMap":
+					require.NoError(t, yaml.Unmarshal([]byte(doc), &approval))
 				}
 			}
-			require.Equal(t, "monitoring-"+name, binding.Name)
-			var names []string
-			for _, container := range deployment.Spec.Template.Spec.Containers {
-				if container.Name == "monitoring-operator" {
-					for _, env := range container.Env {
-						if env.Name == bindingEnv {
-							names = append(names, env.Value)
-						}
-					}
-				}
+			pod := deployment.Spec.Template.Spec
+			idx := slices.IndexFunc(pod.Containers, func(c core.Container) bool { return c.Name == "monitoring-operator" })
+			require.NotEqual(t, -1, idx)
+			operator := pod.Containers[idx]
+			env := map[string]string{}
+			for _, v := range operator.Env {
+				require.NotContains(t, env, v.Name)
+				env[v.Name] = v.Value
 			}
-			require.Equal(t, []string{binding.Name}, names)
+			if tc.binding != "" {
+				require.Equal(t, tc.binding, binding.Name)
+				require.Equal(t, binding.Name, env[bindingEnv])
+			} else {
+				require.NotContains(t, env, bindingEnv)
+			}
+			if tc.name == "external" {
+				require.Equal(t, "monitoring/platformmonitoring/existing@example/latency:1", env[externalAccountEnv])
+			} else {
+				require.NotContains(t, env, externalAccountEnv)
+			}
+			const checksum = "NETWORK_LATENCY_EXPORTER_PRIVILEGED_SHA256"
+			if tc.name != "privileged" {
+				require.NotContains(t, env, checksum)
+				return
+			}
+			require.NotEmpty(t, approval.Data["spec.json"])
+			require.Equal(t, fmt.Sprintf("%x", sha256.Sum256([]byte(approval.Data["spec.json"]))), env[checksum])
+			idx = slices.IndexFunc(operator.VolumeMounts, func(m core.VolumeMount) bool { return m.MountPath == "/etc/latency-approval" })
+			require.NotEqual(t, -1, idx)
+			mount := operator.VolumeMounts[idx]
+			require.True(t, mount.ReadOnly)
+			require.True(t, slices.ContainsFunc(pod.Volumes, func(v core.Volume) bool {
+				return v.Name == mount.Name && v.ConfigMap != nil && v.ConfigMap.Name == approval.Name
+			}), "operator must mount the approved ConfigMap")
 		})
 	}
 }
@@ -856,6 +888,49 @@ func TestClearAttemptPreservesConcurrentWrites(t *testing.T) {
 			reloaded := &mon.PlatformMonitoring{}
 			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(pm), reloaded))
 			require.Equal(t, current.Status.NetworkLatencyExporterUIDs, reloaded.Status.NetworkLatencyExporterUIDs)
+		})
+	}
+}
+
+func TestExternalApprovalPreservesManagedOwnership(t *testing.T) {
+	for _, name := range []string{"network-latency-exporter", "custom"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			t.Setenv(bindingEnv, "")
+			t.Setenv(externalAccountEnv, "")
+			scheme := runtime.NewScheme()
+			for _, add := range []func(*runtime.Scheme) error{mon.AddToScheme, core.AddToScheme, apps.AddToScheme} {
+				require.NoError(t, add(scheme))
+			}
+			pm := &mon.PlatformMonitoring{ObjectMeta: metav1.ObjectMeta{Name: "pm", Namespace: "monitoring", UID: "parent"}}
+			cfg := &mon.NetworkLatencyExporter{Name: "network-latency-exporter", Install: true, ServiceAccountName: name, Image: "example/latency:1"}
+			pm.Spec.NetworkLatencyExporter = cfg
+			c := uidClient{fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(pm).Build()}
+			require.NoError(t, c.Create(ctx, pm))
+			r := Reconciler{ComponentReconciler: &utils.ComponentReconciler{Client: c, Scheme: scheme, Dc: &fakediscovery.FakeDiscovery{Fake: &ktesting.Fake{}}}, APIReader: c}
+			_, err := r.Run(ctx, pm)
+			require.NoError(t, err)
+			key := "ServiceAccount/" + name
+			uid := pm.Status.NetworkLatencyExporterUIDs[key]
+			require.NotEmpty(t, uid)
+			t.Setenv(externalAccountEnv, "monitoring/pm/"+name+"@"+cfg.Image)
+			cfg.CreateServiceAccount = ptr.To(false)
+			_, err = r.Run(ctx, pm)
+			require.ErrorContains(t, err, "instead of managed")
+			require.Equal(t, uid, pm.Status.NetworkLatencyExporterUIDs[key])
+			cfg.Install = false
+			state, err := r.Run(ctx, pm)
+			require.NoError(t, err)
+			require.Equal(t, "Disabled", state)
+			require.True(t, apierrors.IsNotFound(c.Get(ctx, client.ObjectKey{Namespace: pm.Namespace, Name: name}, &core.ServiceAccount{})))
+			require.NotContains(t, pm.Status.NetworkLatencyExporterUIDs, key)
+			t.Setenv(externalAccountEnv, "")
+			cfg.Install = true
+			cfg.CreateServiceAccount = ptr.To(true)
+			_, err = r.Run(ctx, pm)
+			require.NoError(t, err)
+			require.NotEmpty(t, pm.Status.NetworkLatencyExporterUIDs[key])
+			require.NotEqual(t, uid, pm.Status.NetworkLatencyExporterUIDs[key])
 		})
 	}
 }
