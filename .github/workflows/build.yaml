@@ -308,6 +308,8 @@ jobs:
     timeout-minutes: 45
     concurrency:
       group: publish-${{ matrix.component.name }}-${{ matrix.component.version }}
+      # Validation can finish out of order. Every queued revision must reach the freshness check.
+      queue: max
       cancel-in-progress: false
     strategy:
       fail-fast: false

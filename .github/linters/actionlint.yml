@@ -3,3 +3,7 @@ paths:
     ignore:
     - 'shellcheck reported issue in this script: SC2086:info.+'
     - 'shellcheck reported issue in this script: SC2002:style.+'
+  .github/workflows/build.yaml:
+    ignore:
+    # GitHub supports queue: max. Remove this exception when actionlint recognizes it (missing in 1.7.12).
+    - '^unexpected key "queue" for "concurrency" section\.'

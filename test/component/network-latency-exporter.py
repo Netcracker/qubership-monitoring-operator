@@ -164,10 +164,26 @@ def upgrade(legacy):
     assert get(platform)["metadata"]["uid"] == uid
 
 
+def check_node_binding(account, managed, allowed):
+    # Use live lookups without creating any cluster permissions.
+    result = subprocess.run([
+        "helm", "template", "monitoring-operator", str(chart), "--dry-run=server", "-n", namespace,
+        "-f", str(Path(__file__).with_suffix(".yaml")), "--set", "global.privilegedRights=true",
+        "--set", "networkLatencyExporter.serviceAccount.create=" + str(managed).lower(),
+        "--set-string", "networkLatencyExporter.serviceAccount.name=" + account,
+        "--show-only", "charts/networkLatencyExporter/templates/clusterrolebinding.yaml",
+    ], capture_output=True, text=True, check=False)
+    if allowed:
+        assert result.returncode == 0 and "kind: ClusterRoleBinding" in result.stdout, result.stderr
+    else:
+        assert result.returncode != 0 and "Refusing to bind node access" in result.stderr, result.stderr
+
+
 def run():
     if args.upgrade_from:
         upgrade(args.upgrade_from)
     else:
+        check_node_binding(name, managed=True, allowed=True)
         stack("install", chart, operator, True)
     cr = get(platform)
     assert cr["spec"]["networkLatencyExporter"]["image"] == exporter
@@ -175,6 +191,10 @@ def run():
         kubectl("wait", "--for=create", resource, "--timeout=180s")
         assert any(o["uid"] == cr["metadata"]["uid"] for o in get(resource)["metadata"]["ownerReferences"])
     check_workload()
+    if not args.upgrade_from:
+        check_node_binding(name, managed=True, allowed=True)
+        check_node_binding("default", managed=True, allowed=False)
+        check_node_binding("default", managed=False, allowed=True)
     wait_for(lambda: any(c.get("reason") == "ReconcileNetworkLatencyExporterStatus" and c["type"] == "Ready"
                          for c in get(platform).get("status", {}).get("conditions", [])), "NLE not Ready")
     if args.upgrade_from:

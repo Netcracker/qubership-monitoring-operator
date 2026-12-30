@@ -1,4 +1,23 @@
 {{- if and .Values.install .Values.global.privilegedRights .Values.rbac.createClusterRoleBinding }}
+{{- if and .Values.serviceAccount.create .Values.serviceAccount.name }}
+{{- $sa := lookup "v1" "ServiceAccount" .Release.Namespace .Values.serviceAccount.name }}
+{{- if $sa }}
+{{- /* Match the controller's owner reference and either of its redundant ownership markers. */}}
+{{- $pm := lookup "monitoring.netcracker.com/v1" "PlatformMonitoring" .Release.Namespace "platformmonitoring" }}
+{{- $uid := ($pm.metadata | default dict).uid | default "" }}
+{{- $marker := "monitoring.netcracker.com/network-latency-owner" }}
+{{- $marked := or (eq (index ($sa.metadata.labels | default dict) $marker) $uid) (eq (index ($sa.metadata.annotations | default dict) $marker) $uid) }}
+{{- $owned := false }}
+{{- range $ref := $sa.metadata.ownerReferences }}
+{{- if and $ref.controller (eq $ref.uid $uid) (eq $ref.kind "PlatformMonitoring") (eq $ref.name "platformmonitoring") }}
+{{- $owned = true }}
+{{- end }}
+{{- end }}
+{{- if or (not $uid) (not $owned) (not $marked) $sa.metadata.deletionTimestamp }}
+{{- fail (printf "Refusing to bind node access to unmanaged or terminating ServiceAccount %s/%s" .Release.Namespace .Values.serviceAccount.name) }}
+{{- end }}
+{{- end }}
+{{- end }}
 apiVersion: {{ template "rbac.apiVersion" . }}
 kind: ClusterRoleBinding
 metadata:

@@ -249,17 +249,26 @@ class ChangeTests(unittest.TestCase):
         cases = [dict(module, scenario=case) for case in ("install", "migration")]
         self.assertEqual(matrices({NLE}), {"modules": [module], "standalone": [], "component_tests": cases})
         self.assertEqual(matrices({"chart:" + NLE})["standalone"], [module])
-        self.assertEqual(matrices({"go"})["component_tests"], cases)
-        self.assertEqual(matrices({"charts"})["component_tests"], cases)
         self.assertFalse(matrices({"transfer"})["component_tests"])
 
     def test_second_module_is_selected_independently(self):
         other = dict(MODULES[NLE], scope="version-exporter", name="qubership-version-exporter",
                      context="components/version-exporter", integration="test/component/version-exporter.py")
+        nle = MODULES[NLE]
+        for modules in ([nle, other], [other, nle]):
+            registry = {m["scope"]: m for m in modules}
+            with self.subTest(order=list(registry)), patch.dict(MODULES, registry, clear=True):
+                shared = [dict(m, scenario="install") for m in modules] + [dict(nle, scenario="migration")]
+                for scope in ("go", "charts"):
+                    self.assertCountEqual(matrices({scope})["component_tests"], shared)
+                self.assertEqual(matrices({NLE})["component_tests"], [
+                    dict(nle, scenario="install"), dict(nle, scenario="migration"),
+                ])
+                selected = checks("components/version-exporter/cmd/main.go")
+                self.assertEqual(matrices(selected)["modules"], [other])
+                self.assertEqual(matrices(selected)["component_tests"], [dict(other, scenario="install")])
+
         with patch.dict(MODULES, {"version-exporter": other}):
-            selected = checks("components/version-exporter/cmd/main.go")
-            self.assertEqual(matrices(selected)["modules"], [other])
-            self.assertEqual(matrices(selected)["component_tests"], [dict(other, scenario="install")])
             ref = {"ref": "refs/tags/version-exporter/v1.2.3"}
             selected, publish, _ = select("push", ref)
             self.assertEqual(matrices(selected)["standalone"], [other])
