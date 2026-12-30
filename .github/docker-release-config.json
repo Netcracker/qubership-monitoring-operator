@@ -36,6 +36,7 @@
             "file": "components/network-latency-exporter/Dockerfile",
             "context": "components/network-latency-exporter",
             "scope": "network-latency-exporter",
+            "operatorChart": "networkLatencyExporter",
             "release": false,
             "chart": "charts/network-latency-exporter",
             "sonar": "NETWORK_LATENCY_EXPORTER_SONAR_PROJECT_KEY",

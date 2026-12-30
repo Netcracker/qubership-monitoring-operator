@@ -13,7 +13,7 @@ on:
         required: true
       dry-run:
         type: boolean
-        description: "Check tag and configuration only. Use Build Artifacts to validate images without publishing."
+        description: "Check the operator tag and preview component versions without publishing."
         required: false
         default: true
       path-to-chart:
@@ -23,12 +23,27 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: operator-release-${{ inputs.dry-run }}
+  cancel-in-progress: false
+
 jobs:
   check-tag:
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
+      - name: Validate release inputs before invoking shared actions
+        env:
+          APP_VERSION: ${{ inputs.appVersion }}
+          CHART_VERSION: ${{ inputs.version }}
+          CHART_PATH: ${{ inputs.path-to-chart }}
+        run: |
+          set -euo pipefail
+          for version in "$APP_VERSION" "$CHART_VERSION"; do
+            [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+(-[a-zA-Z0-9.-]+)?$ ]] || exit 1
+          done
+          [[ "$CHART_PATH" =~ ^([.]/)?([a-zA-Z0-9_-]+/)*Chart[.]yaml$ ]] || exit 1
       - name: Check if tag exists
         id: check_tag
         uses: netcracker/qubership-workflow-hub/actions/tag-action@4db2f6be38c74391f8206c813febc187f2b7afeb # v3.3.0
@@ -43,7 +58,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      packages: read
     outputs:
+      plan: ${{ steps.load_component.outputs.plan }}
       component: ${{ steps.load_component.outputs.components }}
       platforms: ${{ steps.load_component.outputs.platforms }}
     steps:
@@ -51,18 +68,147 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Load Docker Configuration
         id: load_component
-        run: python3 tools/ci_changes.py --release >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH_COMPONENTS: ${{ vars.PUBLISH_COMPONENTS }}
+        run: |
+          python3 -m unittest tools.test_component_release
+          python3 tools/ci_changes.py --release >> "$GITHUB_OUTPUT"
+          python3 -m tools.component_release >> "$GITHUB_OUTPUT"
+
+  release-components:
+    needs: load-docker-build-components
+    if: >-
+      !inputs.dry-run && needs.load-docker-build-components.outputs.plan != '[]' &&
+      github.repository == 'Netcracker/qubership-monitoring-operator' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        component: ${{ fromJSON(needs.load-docker-build-components.outputs.plan) }}
+    concurrency:
+      group: publish-${{ matrix.component.name }}-${{ matrix.component.version }}
+      cancel-in-progress: false
+    env:
+      TAG: ${{ matrix.component.tag }}
+      IMAGE: ${{ matrix.component.image }}
+      VERSION: ${{ matrix.component.version }}
+      RELEASE_PLAN: ${{ needs.load-docker-build-components.outputs.plan }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Check standalone chart
+        env:
+          CONTEXT: ${{ matrix.component.context }}
+          CHART: ${{ matrix.component.chart }}
+        run: helm lint "$CONTEXT/$CHART"
+      - name: Reserve the component version and check for a previous attempt
+        id: reserve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE: ${{ matrix.component.name }}
+          NEW_TAG: ${{ matrix.component.reserve }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "/orgs/netcracker/packages/container/$PACKAGE/versions?per_page=100" \
+            --jq '.[].metadata.container.tags[]' > "$RUNNER_TEMP/tags"
+          if ! git show-ref --verify --quiet "refs/tags/$TAG"; then
+            if [[ "$NEW_TAG" != true ]] || grep -Fxq "$VERSION" "$RUNNER_TEMP/tags"; then
+              echo "::error::Cannot reserve $TAG safely"
+              exit 1
+            fi
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
+            revision="$GITHUB_SHA"
+          else
+            revision=$(git rev-parse "refs/tags/$TAG^{commit}")
+            if [[ "$NEW_TAG" == true && "$revision" != "$GITHUB_SHA" ]]; then
+              echo "::error::Another release reserved $TAG"
+              exit 1
+            fi
+          fi
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          if ! grep -Fxq "$VERSION" "$RUNNER_TEMP/tags"; then
+            if [[ "$revision" != "$GITHUB_SHA" ]]; then
+              echo "::error::Missing image for $TAG. Finish that release before continuing."
+              exit 1
+            fi
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: ./.github/actions/build-image
+        if: steps.reserve.outputs.build == 'true'
+        with:
+          context: ${{ matrix.component.context }}
+          file: ${{ matrix.component.file }}
+          platforms: ${{ needs.load-docker-build-components.outputs.platforms }}
+          push: 'true'
+          tags: ${{ matrix.component.image }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ matrix.component.version }}
+      - name: Verify the published image and pin the release candidate
+        env:
+          REVISION: ${{ steps.reserve.outputs.revision }}
+        run: |
+          docker pull "$IMAGE"
+          test "$(docker inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$IMAGE")" = "$REVISION"
+          python3 -m tools.component_release --pin
+      - name: Test the operator with the selected image in Kind
+        if: matrix.component.integration != ''
+        env:
+          TEST: ${{ matrix.component.integration }}
+          SUBCHART: ${{ matrix.component.operatorChart }}
+        run: |
+          set -euo pipefail
+          helm template release-test charts/qubership-monitoring-operator -f "${TEST%.py}.yaml" \
+            --show-only templates/operator/platformmonitoring.yaml > "$RUNNER_TEMP/stack.yaml"
+          test "$(yq '.spec[strenv(SUBCHART)].image' "$RUNNER_TEMP/stack.yaml")" = "$IMAGE"
+          docker build -f cmd/operator/Dockerfile -t operator:ci .
+          kind="$RUNNER_TEMP/kind"
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 \
+            https://github.com/kubernetes-sigs/kind/releases/download/v0.30.0/kind-linux-amd64 -o "$kind"
+          echo "517ab7fc89ddeed5fa65abf71530d90648d9638ef0c4cde22c2c11f8097b8889  $kind" | sha256sum --check
+          chmod +x "$kind"
+          "$kind" create cluster --wait 120s
+          "$kind" load docker-image operator:ci "$IMAGE"
+          kubectl apply --server-side -f charts/qubership-monitoring-crds/crds/
+          python3 "$TEST" operator:ci "$IMAGE"
+      - name: Complete the component release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ steps.reserve.outputs.revision }}
+        run: |
+          if ! gh release view "$TAG" --json tagName; then
+            test "$REVISION" = "$GITHUB_SHA"
+            gh release create "$TAG" --verify-tag --latest=false --title "$TAG" --notes "Built from $REVISION"
+          fi
+          test "$(gh release view "$TAG" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')" = false
 
   prepare-chart-and-tag:
     if: >-
-      !inputs.dry-run &&
+      always() && !cancelled() && !inputs.dry-run &&
+      needs.load-docker-build-components.result == 'success' &&
+      (needs.load-docker-build-components.outputs.plan == '[]' || needs.release-components.result == 'success') &&
       (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
     permissions:
       contents: write
-    needs: [ check-tag, load-docker-build-components ]
+    needs: [ check-tag, load-docker-build-components, release-components ]
     runs-on: ubuntu-latest
     steps:
       - name: Change Chart Version Action
@@ -72,30 +218,28 @@ jobs:
           chart-app-version: ${{ github.event.inputs.appVersion }}
           chart-yaml-path: ${{ github.event.inputs.path-to-chart }}
 
-      - name: Commit and push chart version
+      - name: Pin tested images and push the release commit and tag together
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ github.event.inputs.version }}
-          APP_VERSION: ${{ github.event.inputs.appVersion }}
-          CHART_PATH: ${{ github.event.inputs.path-to-chart }}
-          REPO: ${{ github.repository }}
-          REF_NAME: ${{ github.ref_name }}
+          RELEASE_PLAN: ${{ needs.load-docker-build-components.outputs.plan }}
+          APP_VERSION: ${{ inputs.appVersion }}
+          CHART_PATH: ${{ inputs.path-to-chart }}
         run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -m tools.component_release --pin
+          yq -i '.appVersion = strenv(APP_VERSION)' "$CHART_PATH"
+          helm lint charts/qubership-monitoring-operator
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git remote set-url origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${REPO}.git"
-          git add "$CHART_PATH"
-          git diff --staged --quiet && echo "No chart changes to commit" && exit 0
-          git commit -m "Update chart version and appVersion to ${VERSION} and ${APP_VERSION}"
-          git push origin "HEAD:${REF_NAME}"
-
-      - name: "Create release tag"
-        uses: netcracker/qubership-workflow-hub/actions/tag-action@4db2f6be38c74391f8206c813febc187f2b7afeb # v3.3.0
-        with:
-          ref: ${{ github.ref }}
-          check-tag: "false"
-          create-tag: "true"
-          tag-name: v${{ github.event.inputs.appVersion }}
+          git add -- "$CHART_PATH"
+          git add -u -- charts/qubership-monitoring-operator/charts
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: prepare operator release v$APP_VERSION"
+          fi
+          git tag "v$APP_VERSION"
+          git remote set-url origin "https://x-access-token:$GITHUB_TOKEN@github.com/$GITHUB_REPOSITORY.git"
+          git push --atomic origin "HEAD:$GITHUB_REF" "refs/tags/v$APP_VERSION"
 
   docker-build:
     permissions:
@@ -113,6 +257,7 @@ jobs:
         uses: netcracker/qubership-workflow-hub/actions/docker-action@4db2f6be38c74391f8206c813febc187f2b7afeb # v3.3.0
         with:
           ref: v${{ inputs.appVersion }}
+          tags: ${{ inputs.appVersion }}
           download-artifact: false
           dry-run: ${{ inputs.dry-run }}
           component: ${{ toJson(matrix.component) }}
@@ -131,7 +276,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          ref: ${{ github.ref_name }}
+          ref: v${{ inputs.appVersion }}
           persist-credentials: false
       - name: Run Release Drafter
         uses: netcracker/release-drafter@130c08399304912ffe90e9604e4328f2fdcd7619 # v1.0.1
@@ -155,6 +300,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: v${{ inputs.appVersion }}
 
       - name: Create archives
         run: |

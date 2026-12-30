@@ -17,7 +17,8 @@ Add an entry to [the image registry](../.github/docker-release-config.json). Use
 | `chart` | Standalone chart directory relative to the module |
 | `sonar` | Name of the GitHub variable holding the component's Sonar project key |
 | `integration` | Optional script `test/component/<scope>.py` receiving the operator and component image names |
-| `release` | Set to `false` to exclude the component from the operator release |
+| `operatorChart` | Operator subchart directory containing the default image in its templates helper |
+| `release` | Set to `false` to keep independent component versions outside the operator image matrix |
 
 The shared jobs run Go tests with coverage, lint, optional Sonar analysis, Helm checks and multi-platform builds.
 Use `python3 tools/ci_changes.py --all` to inspect the component matrices and
@@ -56,10 +57,40 @@ It does not test the Prometheus Operator's discovery loop. A single-node cluster
    push a new tag of the form `network-latency-exporter/vX.Y.Z` on a reviewed commit.
    The workflow checks the existing package, publishes `ghcr.io/netcracker/qubership-network-latency-exporter:X.Y.Z`
    and creates a GitHub release for the existing tag without marking it as the latest operator release.
-   The operator's own `v*` releases do not publish components.
-5. Review the Renovate update to the pinned image in the operator chart. An explicit
-   `networkLatencyExporter.image` continues to override the default.
+   Pushing an operator tag alone does not publish components.
+5. Run **Monitoring Operator Release** as described below. An explicit `networkLatencyExporter.image`
+   continues to override the default.
 
 To suspend publishing, remove the scope from the variable and check for in-flight runs before resuming the old
 publisher. If creating the GitHub release fails after the image is published, verify the existing image's revision
 and finish the release for that tag without rebuilding or overwriting it.
+
+## Release the stack in one run
+
+Run **Monitoring Operator Release** on `main` or a trusted `release/*` branch. Supply the chart version
+and operator app version. Keep **dry-run** selected to preview component versions without writing tags,
+images or releases. Clear it to run the release. The existing operator draft review step is unchanged.
+
+Only components listed in `PUBLISH_COMPONENTS` participate. With an empty variable the workflow keeps
+the existing pins. The workflow token needs permission to push the chart commit and create the protected
+operator and component tags. The component package must grant the repository read and write access.
+
+- The workflow compares the selected commit with the highest stable component tag in its history.
+  Source, dependency, Dockerfile, build context and platform changes trigger a new patch.
+  Documentation and standalone chart edits alone do not rebuild the image.
+- The first automatic release establishes a baseline. New versions increment the highest patch for the
+  highest stable major/minor found in the chart pin, component tags across branches and GHCR.
+  For a minor or major bump, release the component independently first. The stack reuses that version
+  when the inputs match. A release branch never imports newer code from another branch.
+- The workflow reserves a scoped tag, publishes a versioned image when needed and checks its revision.
+  It runs the registered Kind integration test against the selected image, including on reuse.
+  The test script needs a sibling YAML file with the same base name that enables its operator subchart.
+  The workflow checks the rendered PlatformMonitoring image before applying test overrides.
+  The component release is marked as a separate release without changing the latest operator release.
+- Once all enabled components pass, the workflow commits the selected image pins with the chart versions.
+  It pushes the operator commit and tag atomically. Operator builds and release archives use this tag.
+  A concurrent branch update stops the push. Start a new run from the updated branch.
+
+If the workflow stops after reserving a component tag, retry the same run at the same commit.
+An existing image must match the tagged revision. If another commit owns an incomplete release,
+finish that release first. Never move a published tag to a different commit.

@@ -108,17 +108,17 @@ def needs_integration(path):
     )
 
 
-def component_is_current(scope):
+def component_is_current(scope, ref="FETCH_HEAD"):
     # Compare exactly the inputs that would schedule another component publication.
     module = MODULES[scope]
-    remote = json.loads(subprocess.check_output(["git", "show", "FETCH_HEAD:.github/docker-release-config.json"]))
+    remote = json.loads(subprocess.check_output(["git", "show", ref + ":.github/docker-release-config.json"]))
     latest = next((item for item in remote["components"] if item["scope"] == scope), None)
     if not latest or remote["platforms"] != CONFIG["platforms"]:
         return False
     if any(module[key] != latest[key] for key in ("name", "context", "file")):
         return False
     paths = subprocess.check_output([
-        "git", "diff", "--no-renames", "--name-only", "-z", "HEAD", "FETCH_HEAD", "--", module["context"],
+        "git", "diff", "--no-renames", "--name-only", "-z", "HEAD", ref, "--", module["context"],
     ])
     return not any(scope in checks(os.fsdecode(path)) for path in paths.split(b"\0") if path)
 
