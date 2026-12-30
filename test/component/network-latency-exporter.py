@@ -135,15 +135,18 @@ def wait_for_legacy_metrics():
         raise TimeoutError(f"{err}: {last_error}") from err
 
 
-def upgrade(legacy):
-    # The legacy chart copies the image tag into a label, which cannot hold a 64-character digest.
-    old = "ghcr.io/netcracker/qubership-monitoring-operator:0.89.0"
+def check_upgrade_cluster():
     crd = "platformmonitorings.monitoring.netcracker.com"
     if not kubectl("config", "current-context").startswith("kind-"):
         raise RuntimeError("Run --upgrade-from only on a disposable Kind cluster with legacy CRDs")
     schema = get("crd/" + crd)["spec"]["versions"][0]["schema"]["openAPIV3Schema"]
     if "networkLatencyExporter" in schema["properties"]["spec"]["properties"]:
         raise RuntimeError("Expected the v0.89.0 PlatformMonitoring CRD")
+
+
+def upgrade(legacy):
+    # The legacy chart copies the image tag into a label, which cannot hold a 64-character digest.
+    old = "ghcr.io/netcracker/qubership-monitoring-operator:0.89.0"
     stack("install", legacy, old, True)
     check_workload()
     uid = get(platform)["metadata"]["uid"]
@@ -226,6 +229,9 @@ def provision(cleanup, resource, *args):
     kubectl("create", resource, namespace, *args)
     cleanup.callback(kubectl, "delete", resource, namespace, "--ignore-not-found", "--wait=false")
 
+
+if args.upgrade_from:
+    check_upgrade_cluster()
 
 print("Testing in", namespace, flush=True)
 with ExitStack() as cleanup:

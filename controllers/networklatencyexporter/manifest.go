@@ -27,8 +27,9 @@ const (
 )
 
 func metadata(cr *mon.PlatformMonitoring, name string) metav1.ObjectMeta {
+	label := utils.TruncLabel(name)
 	return metav1.ObjectMeta{Name: name, Namespace: cr.Namespace, Labels: map[string]string{
-		"name": name, nameLabel: name, "app.kubernetes.io/component": "networkLatencyExporter",
+		"name": label, nameLabel: label, "app.kubernetes.io/component": "networkLatencyExporter",
 		"app.kubernetes.io/part-of": "monitoring", "app.kubernetes.io/managed-by": "monitoring-operator",
 		ownerLabel: string(cr.UID),
 	}}

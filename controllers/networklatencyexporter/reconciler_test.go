@@ -23,6 +23,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/uuid"
+	"k8s.io/apimachinery/pkg/util/validation"
 	fakediscovery "k8s.io/client-go/discovery/fake"
 	ktesting "k8s.io/client-go/testing"
 	"k8s.io/utils/ptr"
@@ -659,6 +660,21 @@ func TestLostDaemonSetCreateResponseBlocksDisablement(t *testing.T) {
 	require.Empty(t, reloaded.Status.NetworkLatencyExporterUIDs)
 }
 
+func TestLongManagedAccountName(t *testing.T) {
+	pm := &mon.PlatformMonitoring{ObjectMeta: metav1.ObjectMeta{Name: "pm", Namespace: "monitoring", UID: "parent"}}
+	for _, name := range []string{strings.Repeat("a", 64), strings.Repeat("a", 62) + "." + strings.Repeat("b", 17)} {
+		t.Run(name, func(t *testing.T) {
+			require.Empty(t, validation.IsDNS1123Subdomain(name))
+			sa := &core.ServiceAccount{ObjectMeta: metadata(pm, name)}
+			require.Equal(t, name, sa.Name)
+			for _, key := range []string{"name", nameLabel} {
+				require.NotEmpty(t, sa.Labels[key])
+				require.Empty(t, validation.IsValidLabelValue(sa.Labels[key]), key)
+			}
+		})
+	}
+}
+
 func TestExporterDeploymentApprovals(t *testing.T) {
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("Helm required for stack integration")
@@ -676,6 +692,9 @@ func TestExporterDeploymentApprovals(t *testing.T) {
 			args := []string{"template", "test", "../../charts/qubership-monitoring-operator", "--namespace", "monitoring",
 				"--set", "networkLatencyExporter.install=true,networkLatencyExporter.image=example/latency:1", "--show-only", "templates/operator/deployment.yaml",
 				"--show-only", "charts/networkLatencyExporter/templates/clusterrolebinding.yaml"}
+			if tc.name == "privileged" {
+				args = append(args, "--show-only", "templates/operator/platformmonitoring.yaml")
+			}
 			if tc.settings != "" {
 				args = append(args, "--set", "networkLatencyExporter."+tc.settings)
 			}
@@ -684,10 +703,13 @@ func TestExporterDeploymentApprovals(t *testing.T) {
 			var deployment apps.Deployment
 			var binding rbac.ClusterRoleBinding
 			var approval core.ConfigMap
+			var pm mon.PlatformMonitoring
 			for _, doc := range strings.Split(string(out), "\n---") {
 				var meta metav1.TypeMeta
 				require.NoError(t, yaml.Unmarshal([]byte(doc), &meta))
 				switch meta.Kind {
+				case "PlatformMonitoring":
+					require.NoError(t, yaml.Unmarshal([]byte(doc), &pm))
 				case "Deployment":
 					require.NoError(t, yaml.Unmarshal([]byte(doc), &deployment))
 				case "ClusterRoleBinding":
@@ -745,6 +767,21 @@ func TestExporterDeploymentApprovals(t *testing.T) {
 			require.True(t, slices.ContainsFunc(pod.Volumes, func(v core.Volume) bool {
 				return v.Name == mount.Name && v.ConfigMap != nil && v.ConfigMap.Name == approval.Name
 			}), "operator must mount the approved ConfigMap")
+			// Helm assigns the release namespace to resources without an explicit one.
+			if pm.Namespace == "" {
+				pm.Namespace = "monitoring"
+			}
+			cfg := pm.Spec.NetworkLatencyExporter
+			require.NotNil(t, cfg)
+			require.Equal(t, "example/latency:1", cfg.Image)
+			require.NotEmpty(t, cfg.Tolerations)
+			path := filepath.Join(t.TempDir(), "spec.json")
+			require.NoError(t, os.WriteFile(path, []byte(approval.Data["spec.json"]), 0600))
+			t.Setenv("WATCH_NAMESPACE", "monitoring")
+			t.Setenv(checksum, env[checksum])
+			ds, err := buildDaemonSet(&pm, cfg.ServiceAccountName, false, path)
+			require.NoError(t, err)
+			require.Equal(t, ptr.To(true), ds.Spec.Template.Spec.Containers[0].SecurityContext.Privileged)
 		})
 	}
 }
