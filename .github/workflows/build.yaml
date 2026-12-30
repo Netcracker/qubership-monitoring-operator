@@ -260,6 +260,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check out the bundled NLE chart before controller management
+        if: matrix.component.scope == 'network-latency-exporter'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 77d269121fffa1770e8d9253b018516cdc6d5899 # v0.89.0
+          path: test/legacy
+          sparse-checkout: |
+            charts/qubership-monitoring-operator
+            charts/qubership-monitoring-crds
       - name: Build and test both images in Kind
         env:
           COMPONENT_FILE: ${{ matrix.component.file }}
@@ -275,6 +285,10 @@ jobs:
           chmod +x "$kind"
           "$kind" create cluster --wait 120s
           "$kind" load docker-image operator:ci component:ci
+          if [[ "$TEST" == test/component/network-latency-exporter.py ]]; then
+            kubectl apply --server-side -f test/legacy/charts/qubership-monitoring-crds/crds/
+            python3 "$TEST" operator:ci component:ci --upgrade-from test/legacy/charts/qubership-monitoring-operator
+          fi
           kubectl apply --server-side -f charts/qubership-monitoring-crds/crds/
           python3 "$TEST" operator:ci component:ci
 

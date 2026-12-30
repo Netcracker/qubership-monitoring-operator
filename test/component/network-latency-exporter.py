@@ -1,18 +1,25 @@
 """Exercise the controller and exporter together in an isolated namespace with installed CRDs."""
 
+import argparse
 import json
 import subprocess
-import sys
 import time
 import uuid
 from contextlib import ExitStack
 from pathlib import Path
 from urllib.parse import quote
 
-operator, exporter = sys.argv[1:]
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("operator")
+parser.add_argument("exporter")
+parser.add_argument("--upgrade-from", type=Path, help="v0.89.0 chart in disposable Kind with legacy CRDs")
+args = parser.parse_args()
+operator, exporter = args.operator, args.exporter
 namespace = "nle-ci-" + uuid.uuid4().hex[:8]
 name = "network-latency-exporter"
 platform = "platformmonitoring/platformmonitoring"
+chart = Path("charts/qubership-monitoring-operator")
+resources = [kind + "/" + name for kind in ("daemonset", "service", "servicemonitor", "serviceaccount")]
 
 
 def kubectl(*args, body=None):
@@ -71,25 +78,81 @@ def scrape(service, monitor):
     print("Prometheus scraped network_latency_exporter_build_info from a healthy target", flush=True)
 
 
-def run():
-    subprocess.run([
-        "helm", "install", "monitoring-operator", "charts/qubership-monitoring-operator",
+def stack(action, source, image, enabled, expect_rejection=False):
+    result = subprocess.run([
+        "helm", action, "monitoring-operator", str(source),
         "-n", namespace, "--skip-crds", "-f", str(Path(__file__).with_suffix(".yaml")),
-        "--set-string", "monitoringOperator.image=" + operator,
+        "--set-string", "monitoringOperator.image=" + image,
         "--set-string", "networkLatencyExporter.image=" + exporter,
-    ], check=True, stdout=subprocess.DEVNULL)
+        "--set", "networkLatencyExporter.install=" + str(enabled).lower(),
+        "--set", "networkLatencyExporter.requestTimeout=5,networkLatencyExporter.packetsNum=7",
+        "--set", "networkLatencyExporter.serviceMonitor.interval=45s",
+    ], check=not expect_rejection, stdout=subprocess.DEVNULL, text=True,
+        stderr=subprocess.PIPE if expect_rejection else None)
+    if expect_rejection:
+        assert result.returncode != 0, "Helm accepted a direct upgrade over a live legacy DaemonSet"
+        assert "Disable the legacy Helm networkLatencyExporter first" in result.stderr, result.stderr
+        return
     kubectl("rollout", "status", "deployment/monitoring-operator", "--timeout=180s")
-    assert get("deployment/monitoring-operator")["spec"]["template"]["spec"]["containers"][0]["image"] == operator
-    cr = get(platform)
-    assert cr["spec"]["networkLatencyExporter"]["image"] == exporter
-    resources = [kind + "/" + name for kind in ("daemonset", "service", "servicemonitor")]
-    for resource in resources:
-        kubectl("wait", "--for=create", resource, "--timeout=180s")
-        assert any(o["uid"] == cr["metadata"]["uid"] for o in get(resource)["metadata"]["ownerReferences"])
+    assert get("deployment/monitoring-operator")["spec"]["template"]["spec"]["containers"][0]["image"] == image
+
+
+def check_workload():
     kubectl("rollout", "status", resources[0], "--timeout=180s")
     ds = get(resources[0])
     assert ds["status"]["numberReady"] > 0
-    assert ds["spec"]["template"]["spec"]["containers"][0]["image"] == exporter
+    container = ds["spec"]["template"]["spec"]["containers"][0]
+    assert container["image"] == exporter
+    env = {item["name"]: item.get("value") for item in container["env"]}
+    assert env["REQUEST_TIMEOUT"] == "5" and env["PACKETS_NUM"] == "7"
+    assert get(resources[2])["spec"]["endpoints"][0]["interval"] == "45s"
+
+
+def upgrade(legacy):
+    # The legacy chart copies the image tag into a label, which cannot hold a 64-character digest.
+    old = "ghcr.io/netcracker/qubership-monitoring-operator:0.89.0"
+    crd = "platformmonitorings.monitoring.netcracker.com"
+    if not kubectl("config", "current-context").startswith("kind-"):
+        raise RuntimeError("Run --upgrade-from only on a disposable Kind cluster with legacy CRDs")
+    schema = get("crd/" + crd)["spec"]["versions"][0]["schema"]["openAPIV3Schema"]
+    if "networkLatencyExporter" in schema["properties"]["spec"]["properties"]:
+        raise RuntimeError("Expected the v0.89.0 PlatformMonitoring CRD")
+    stack("install", legacy, old, True)
+    check_workload()
+    uid = get(platform)["metadata"]["uid"]
+    original = get(resources[0])["metadata"]
+    assert original["annotations"]["meta.helm.sh/release-name"] == "monitoring-operator"
+    assert not original.get("ownerReferences")
+    wait_for(lambda: any(s.get("addresses") for s in get("endpoints/" + name).get("subsets", [])),
+             "Legacy Service has no ready endpoints")
+    assert "network_latency_exporter_build_info" in kubectl(
+        "get", "--raw", f"/api/v1/namespaces/{namespace}/services/{name}:metrics/proxy/metrics")
+    stack("upgrade", chart, operator, True, expect_rejection=True)
+    assert get(resources[0])["metadata"]["uid"] == original["uid"]
+    stack("upgrade", legacy, old, False)
+    wait_for(lambda: not kubectl("get", *resources, "--ignore-not-found", "-o", "name"), "Legacy NLE still exists")
+    kubectl("apply", "--server-side", "-f", str(chart / "crds/monitoring.netcracker.com_platformmonitorings.yaml"))
+    stack("upgrade", chart, operator, False)
+    assert not kubectl("get", *resources, "--ignore-not-found", "-o", "name")
+    stack("upgrade", chart, operator, True)
+    assert get(platform)["metadata"]["uid"] == uid
+
+
+def run():
+    if args.upgrade_from:
+        upgrade(args.upgrade_from)
+    else:
+        stack("install", chart, operator, True)
+    cr = get(platform)
+    assert cr["spec"]["networkLatencyExporter"]["image"] == exporter
+    for resource in resources:
+        kubectl("wait", "--for=create", resource, "--timeout=180s")
+        assert any(o["uid"] == cr["metadata"]["uid"] for o in get(resource)["metadata"]["ownerReferences"])
+    check_workload()
+    wait_for(lambda: any(c.get("reason") == "ReconcileNetworkLatencyExporterStatus" and c["type"] == "Ready"
+                         for c in get(platform).get("status", {}).get("conditions", [])), "NLE not Ready")
+    if args.upgrade_from:
+        print("Verified blocked direct upgrade and staged migration from v0.89.0", flush=True)
     # Delete one owned child to prove watch-based reconciliation, even with no periodic resync.
     original = get(resources[1])["metadata"]["uid"]
     kubectl("delete", resources[1], "--wait=false")
