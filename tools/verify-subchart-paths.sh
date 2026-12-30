@@ -46,21 +46,9 @@ for rename in "${renames[@]}"; do
         failures=1
     fi
 
-    # A standalone component can have its own charts/<name> directory.
-    # Only the operator's fully qualified path is obsolete in those files.
-    paths=(. ':(exclude)tools/verify-subchart-paths.sh')
-    standalone_paths=()
-    if [[ -f "components/${old_name}/charts/${old_name}/Chart.yaml" ]]; then
-        standalone_paths=("components/${old_name}/" .github/docker-release-config.json tools/test_ci_changes.py)
-        for path in "${standalone_paths[@]}"; do
-            paths+=(":(exclude)$path")
-        done
-    fi
     stale_references="$(
-        git grep -n -F "charts/${old_name}" -- "${paths[@]}" || true
-        if [[ ${#standalone_paths[@]} -gt 0 ]]; then
-            git grep -n -F "${old_directory}" -- "${standalone_paths[@]}" || true
-        fi
+        git grep -n -F "charts/${old_name}" -- . \
+            ':(exclude)tools/verify-subchart-paths.sh' || true
     )"
     if [[ -n "${stale_references}" ]]; then
         echo "Replace stale subchart path references from ${old_name} to ${new_name}:" >&2

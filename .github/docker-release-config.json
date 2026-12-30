@@ -38,7 +38,6 @@
             "scope": "network-latency-exporter",
             "operatorChart": "networkLatencyExporter",
             "release": false,
-            "chart": "charts/network-latency-exporter",
             "sonar": "NETWORK_LATENCY_EXPORTER_SONAR_PROJECT_KEY",
             "integration": "test/component/network-latency-exporter.py",
             "description": "Qubership Network Latency Exporter"

@@ -33,10 +33,8 @@ def load_config():
             if not re.fullmatch(r"[A-Z][A-Z0-9_]+", item["sonar"]):
                 raise ValueError(f"Invalid Sonar variable: {name}")
             module = ROOT / item["context"]
-            if not (module / "go.mod").is_file() or not (module / item["chart"] / "Chart.yaml").is_file():
-                raise ValueError(f"Missing Go module or chart: {name}")
-            if not re.fullmatch(r"charts/[a-z0-9-]+", item["chart"]):
-                raise ValueError(f"Invalid chart: {name}")
+            if not (module / "go.mod").is_file():
+                raise ValueError(f"Missing Go module: {name}")
             if item.get("integration") and (
                 item["integration"] != f"test/component/{scope}.py" or not (ROOT / item["integration"]).is_file()
             ):
@@ -63,14 +61,12 @@ def load_config():
 CONFIG = load_config()
 MODULES = {c["scope"]: c for c in CONFIG["components"] if c["scope"] not in {"operator", "transfer"}}
 STACK = {"go", "operator", "transfer", "charts"}
-ALL = STACK | set(MODULES) | {"chart:" + name for name in MODULES}
+ALL = STACK | set(MODULES)
 
 
 def checks(path):
     for name, module in MODULES.items():
         prefix = module["context"] + "/"
-        if path.startswith(prefix + "charts/"):
-            return {"chart:" + name}
         if path.startswith(prefix):
             return set() if path.endswith(".md") or path.startswith(prefix + "docs/") else {name}
     if path.startswith("test/component/"):
@@ -141,7 +137,7 @@ def select(event, payload, pr_head=""):
         scope, tag = payload["ref"][10:].split("/", 1)
         if scope not in MODULES or not re.fullmatch(rf"v{VERSION}\.{VERSION}\.{VERSION}", tag):
             raise ValueError("Expected a registered component/vX.Y.Z tag")
-        return {scope, "chart:" + scope}, {scope}, False
+        return {scope}, {scope}, False
     if event == "release" and "/" in payload["release"]["tag_name"]:
         return set(), set(), False
     if (event == "release" and payload["release"]["tag_name"].startswith("v")) or (
@@ -199,13 +195,12 @@ def release_images(config):
 
 def matrices(selected):
     modules = [c for key, c in MODULES.items() if key in selected]
-    charts = [c for key, c in MODULES.items() if "chart:" + key in selected]
     tests = [c for key, c in MODULES.items() if c.get("integration") and (
         key in selected or "go" in selected or "charts" in selected
     )]
     cases = [dict(module, scenario="install") for module in tests]
     cases.extend(dict(m, scenario="migration") for m in tests if m["scope"] == "network-latency-exporter")
-    return {"modules": modules, "standalone": charts, "component_tests": cases}
+    return {"modules": modules, "component_tests": cases}
 
 
 def component_publications(event, payload, candidates, enabled):

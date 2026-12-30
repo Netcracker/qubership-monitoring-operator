@@ -35,7 +35,6 @@ class ChangeTests(unittest.TestCase):
             f"{COMPONENT}/cmd/main.go": {NLE},
             f"{COMPONENT}/Dockerfile": {NLE},
             f"{COMPONENT}/go.sum": {NLE},
-            f"{COMPONENT}/charts/network-latency-exporter/values.yaml": {"chart:" + NLE},
             "charts/qubership-monitoring-operator/charts/networkLatencyExporter/values.yaml": {"charts", "transfer"},
             "controllers/utils/labels.go": {"operator", "go", "charts"},
             "cmd/operator/main.go": {"operator", "go"},
@@ -88,7 +87,7 @@ class ChangeTests(unittest.TestCase):
 
     def test_images(self):
         config = load_config()
-        self.assertEqual(images(config, {"charts", "chart:" + NLE}), [])
+        self.assertEqual(images(config, {"charts"}), [])
         self.assertEqual([item["context"] for item in images(config, {NLE})], [COMPONENT])
         self.assertEqual([item["file"] for item in images(config, {"transfer"})], ["docker-transfer/Dockerfile"])
         self.assertEqual(len(images(config, ALL)), 4 + len(MODULES))
@@ -113,8 +112,6 @@ class ChangeTests(unittest.TestCase):
             {"scope": "go"},
             {"release": True},
             {"sonar": "invalid-key"},
-            {"chart": "charts/missing"},
-            {"chart": "charts/./" + NLE},
             {"integration": "test/component/other.py"},
             {"file": "cmd/operator/Dockerfile"},
         ]:
@@ -215,7 +212,7 @@ class ChangeTests(unittest.TestCase):
     def test_scoped_component_release(self):
         ref = {"ref": f"refs/tags/{NLE}/v2.11.1"}
         selected, publish, integration = select("push", ref)
-        self.assertEqual(selected, {NLE, "chart:" + NLE})
+        self.assertEqual(selected, {NLE})
         self.assertEqual(publish, {NLE})
         self.assertFalse(integration)
         self.assertEqual(component_publications("push", ref, publish, []), [])
@@ -247,8 +244,7 @@ class ChangeTests(unittest.TestCase):
     def test_component_matrices(self):
         module = MODULES[NLE]
         cases = [dict(module, scenario=case) for case in ("install", "migration")]
-        self.assertEqual(matrices({NLE}), {"modules": [module], "standalone": [], "component_tests": cases})
-        self.assertEqual(matrices({"chart:" + NLE})["standalone"], [module])
+        self.assertEqual(matrices({NLE}), {"modules": [module], "component_tests": cases})
         self.assertFalse(matrices({"transfer"})["component_tests"])
 
     def test_second_module_is_selected_independently(self):
@@ -271,7 +267,7 @@ class ChangeTests(unittest.TestCase):
         with patch.dict(MODULES, {"version-exporter": other}):
             ref = {"ref": "refs/tags/version-exporter/v1.2.3"}
             selected, publish, _ = select("push", ref)
-            self.assertEqual(matrices(selected)["standalone"], [other])
+            self.assertEqual(matrices(selected)["modules"], [other])
             self.assertFalse(component_publications("push", ref, publish, [NLE]))
             self.assertEqual(component_publications("push", ref, publish, list(MODULES)),
                              [dict(other, version="1.2.3")])
@@ -283,7 +279,7 @@ class ChangeTests(unittest.TestCase):
         module = next(item for item in config["components"] if item["scope"] == NLE)
         module["sonar"] = "NEW_SONAR_PROJECT_KEY"
         for path, current in [
-            ("README.md", True), ("docs/metrics.md", True), ("charts/network-latency-exporter/values.yaml", True),
+            ("README.md", True), ("docs/metrics.md", True),
             ("cmd/main.go", False), ("Dockerfile", False), ("go.sum", False),
         ]:
             with self.subTest(path=path):

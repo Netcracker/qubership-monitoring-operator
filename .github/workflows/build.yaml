@@ -43,7 +43,6 @@ jobs:
       component_tests: ${{ steps.filter.outputs.component_tests }}
       component_publish: ${{ steps.filter.outputs.component_publish }}
       charts: ${{ steps.filter.outputs.charts }}
-      standalone: ${{ steps.filter.outputs.standalone }}
       integration: ${{ steps.filter.outputs.integration }}
       platforms: ${{ steps.filter.outputs.platforms }}
       images: ${{ steps.filter.outputs.images }}
@@ -209,11 +208,8 @@ jobs:
     needs: changes
     if: >-
       (github.event_name == 'pull_request' || (github.event_name == 'push' && (github.ref_type == 'branch' || contains(github.ref_name, '/v')))) &&
-      (needs.changes.outputs.charts == 'true' || needs.changes.outputs.standalone != '[]')
+      needs.changes.outputs.charts == 'true'
     uses: ./.github/workflows/chart-test-linter.yaml
-    with:
-      charts: ${{ fromJSON(needs.changes.outputs.charts) }}
-      standalone: ${{ needs.changes.outputs.standalone }}
 
   chart-gate:
     name: Chart Gate
@@ -226,8 +222,7 @@ jobs:
       - name: Require the expected chart validation result
         if: >-
           needs.changes.result != 'success' ||
-          ((needs.changes.outputs.charts != 'false' || needs.changes.outputs.standalone != '[]') &&
-           needs.chart-tests.result != 'success')
+          (needs.changes.outputs.charts != 'false' && needs.chart-tests.result != 'success')
         run: exit 1
 
   integration:

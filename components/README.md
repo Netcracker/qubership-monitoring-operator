@@ -1,6 +1,6 @@
 # Independent Go components
 
-Each component has its own Go module, Dockerfile and standalone Helm chart. The operator chart selects
+Each component has its own Go module and Dockerfile. The operator chart selects
 a published image. Changing the component source does not change the default image in existing installations.
 
 ## Register a component
@@ -14,13 +14,12 @@ Add an entry to [the image registry](../.github/docker-release-config.json). Use
 | `context` | Go module and Docker build context, `components/<scope>` |
 | `file` | Repository-relative Dockerfile path within that context |
 | `name` | Existing GHCR package name under `ghcr.io/netcracker/` |
-| `chart` | Standalone chart directory relative to the module |
 | `sonar` | Name of the GitHub variable holding the component's Sonar project key |
 | `integration` | Optional script `test/component/<scope>.py` receiving the operator and component image names |
 | `operatorChart` | Operator subchart directory containing the default image in its templates helper |
 | `release` | Set to `false` to keep independent component versions outside the operator image matrix |
 
-The shared jobs run Go tests with coverage, lint, optional Sonar analysis, Helm checks and multi-platform builds.
+The shared jobs run Go tests with coverage, lint, optional Sonar analysis and multi-platform builds.
 Use `python3 tools/ci_changes.py --all` to inspect the component matrices and
 `python3 -m unittest tools.test_ci_changes` to verify selection. Component-specific controller code,
 chart values, API tests and integration assertions still belong to the component's implementation.
@@ -33,7 +32,7 @@ The shared license workflow is supplemented by a scan of the root and component 
 `.wwhrd.yml` policy until the shared workflow supports multiple modules.
 
 Changes to a module run its integration script. Changes to operator Go code or stack charts run all registered
-component integration scripts. Standalone chart changes run only the corresponding chart checks.
+component integration scripts. The chart workflow validates the operator chart and its subcharts.
 The Kind job builds both local images from the same checkout and loads them into the test cluster.
 It never pushes those images. The separate Robot suite reads the installation state from PlatformMonitoring.
 
@@ -52,7 +51,7 @@ It does not test the Prometheus Operator's discovery loop. A single-node cluster
    An unset or empty variable disables all component publication. For the first component use
    `network-latency-exporter`.
 4. A push to `main` that changes the module updates `:main` and `:latest` together.
-   A later change to documentation or the standalone chart does not cancel that publication.
+   A later change to documentation does not cancel that publication.
    Versioned component releases leave both moving tags untouched. To release a version,
    push a new tag of the form `network-latency-exporter/vX.Y.Z` on a reviewed commit.
    The workflow checks the existing package, publishes `ghcr.io/netcracker/qubership-network-latency-exporter:X.Y.Z`
@@ -77,7 +76,7 @@ operator and component tags. The component package must grant the repository rea
 
 - The workflow compares the selected commit with the highest stable component tag in its history.
   Source, dependency, Dockerfile, build context and platform changes trigger a new patch.
-  Documentation and standalone chart edits alone do not rebuild the image.
+  Documentation edits alone do not rebuild the image.
 - The first automatic release establishes a baseline. New versions increment the highest patch for the
   highest stable major/minor found in the chart pin, component tags across branches and GHCR.
   For a minor or major bump, release the component independently first. The stack reuses that version

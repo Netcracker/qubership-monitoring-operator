@@ -2,10 +2,6 @@
 
 ## Install the exporter
 
-For a separate Helm release, see the [standalone chart][standalone].
-
-[standalone]: https://github.com/Netcracker/qubership-monitoring-operator/blob/main/components/network-latency-exporter/README.md
-
 The monitoring stack keeps the exporter disabled by default. To enable it, install the current
 PlatformMonitoring CRD and operator image, then use these stack values.
 
@@ -67,7 +63,7 @@ configuration fails reconciliation. Keep the override disabled for ordinary depl
 
 Helm retains dashboards and cluster permissions. With `global.privilegedRights=false`, an administrator
 must grant the exporter ServiceAccount permission to list and watch nodes for discovery.
-The operator does not grant itself cluster access. Keep the standalone and bundled names separate.
+The operator does not grant itself cluster access.
 
 ## Upgrade and verify
 

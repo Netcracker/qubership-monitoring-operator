@@ -116,7 +116,7 @@ graph TB
 ### Before upgrading from v0.89.0 with Network Latency Exporter enabled
 
 If the stack chart manages your exporter, **plan for a temporary gap in metrics collection**.
-Skip these steps for standalone installations or if the exporter is disabled.
+Skip these steps if the stack does not manage the exporter or if the exporter is disabled.
 
 1. Upgrade the existing release with the v0.89.0 chart and your current values, setting
    `networkLatencyExporter.install=false`. Wait for Helm to remove the exporter resources.

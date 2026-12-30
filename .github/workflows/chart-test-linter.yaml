@@ -5,55 +5,9 @@ permissions: {}
 on:
   workflow_dispatch:
   workflow_call:
-    inputs:
-      charts:
-        type: boolean
-        required: true
-      standalone:
-        type: string
-        required: true
 
 jobs:
-  manual:
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    outputs:
-      standalone: ${{ steps.all.outputs.standalone }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - id: all
-        run: python3 tools/ci_changes.py --all >> "$GITHUB_OUTPUT"
-
-  standalone:
-    needs: manual
-    if: >-
-      !cancelled() && (needs.manual.result == 'success' || (inputs.standalone != '' && inputs.standalone != '[]'))
-    strategy:
-      fail-fast: false
-      matrix:
-        component: ${{ fromJSON(inputs.standalone || needs.manual.outputs.standalone) }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Validate and package the standalone chart
-        working-directory: ${{ matrix.component.context }}
-        env:
-          CHART: ${{ matrix.component.chart }}
-        run: |
-          helm lint "$CHART"
-          helm package "$CHART" --destination "$RUNNER_TEMP"
-          helm template component "$RUNNER_TEMP"/*.tgz > /dev/null
-
   lint-test:
-    if: github.event_name == 'workflow_dispatch' || inputs.charts
     runs-on: ubuntu-latest
     permissions:
       contents: read

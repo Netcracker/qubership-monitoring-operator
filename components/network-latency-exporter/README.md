@@ -8,7 +8,6 @@
     * [Build](#build)
       * [Local build](#local-build)
     * [Deploy to k8s](#deploy-to-k8s)
-      * [Pure helm](#pure-helm)
     * [Smoke tests](#smoke-tests)
     * [How to debug](#how-to-debug)
     * [How to troubleshoot](#how-to-troubleshoot)
@@ -28,7 +27,9 @@ The list of metrics collected by `network-latency-exporter` can be found [in met
 
 ## Documents
 
-* [Installation](docs/installation.md)
+* [Installation and upgrades][installation]
+
+[installation]: ../../docs/installation/components/exporters/network-latency-exporter.md
 
 ## Releases
 
@@ -55,46 +56,18 @@ docker build -t network-latency-exporter:local .
 
 ### Deploy to k8s
 
-Use this chart for a standalone release. To let the Monitoring Operator reconcile the workload,
-set `networkLatencyExporter.install=true` on the stack release.
-Keep the bundled exporter disabled when installing this chart alongside the stack.
-Use `image` here or `networkLatencyExporter.image` in the stack to override the full image reference.
-
-#### Pure helm
-
-1. Create and fill the file `charts/network-latency-exporter/custom.values.yaml`
-2. Run command:
-
-    ```bash
-    helm install -n <namespace> network-latency-exporter charts/network-latency-exporter -f charts/network-latency-exporter/custom.values.yaml
-    ```
-
-The standalone chart sets both `runAsUser: 0` and `runAsNonRoot: true` at pod level.
-For a non-root smoke test, override the container UID with the image user and keep the container restrictions.
-On a cluster without the Grafana and Prometheus CRDs, disable the optional resources as shown below.
-
-```yaml
-createGrafanaDashboards: false
-serviceMonitor:
-  enabled: false
-containerSecurityContext:
-  runAsUser: 2001
-  runAsNonRoot: true
-  allowPrivilegeEscalation: false
-  readOnlyRootFilesystem: true
-  capabilities:
-    drop: ["ALL"]
-```
-
-See the [installation guide](docs/installation.md#using-helm) for the permissions needed by `mtr`.
+Set `networkLatencyExporter.install=true` in the Monitoring Operator Helm values.
+The operator reconciles the exporter through PlatformMonitoring. To use a different image, set
+`networkLatencyExporter.image` to its full reference. See the [installation guide][installation]
+for permissions, upgrade steps and configuration.
 
 ### Smoke tests
 
-For a release and namespace named `network-latency-exporter`, check readiness and the metrics endpoint.
+For a stack installed in the `monitoring` namespace with the default exporter name, run the following commands.
 
 ```bash
-kubectl -n network-latency-exporter rollout status daemonset/network-latency-exporter
-kubectl get --raw /api/v1/namespaces/network-latency-exporter/services/http:network-latency-exporter:metrics/proxy/metrics
+kubectl -n monitoring rollout status daemonset/network-latency-exporter
+kubectl get --raw /api/v1/namespaces/monitoring/services/http:network-latency-exporter:metrics/proxy/metrics
 ```
 
 Look for `network_latency_exporter_build_info`. The exporter excludes its own node from discovery,
