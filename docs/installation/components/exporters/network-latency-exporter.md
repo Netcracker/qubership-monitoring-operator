@@ -27,6 +27,11 @@ create the external account under a different name first. The controller rejects
 refuses to treat its own account as external. With `serviceAccount.create=false`, an explicitly empty
 name selects `default`. Set an explicit name when creating a cluster binding. Review its permissions first.
 
+Helm authorizes the selected external account and image in the operator Deployment. For a direct CR
+with `createServiceAccount: false`, an administrator must set `NETWORK_LATENCY_EXPORTER_EXTERNAL_ACCOUNT`
+on the operator to `<namespace>/<CR name>/<service account>@<exporter image>`. Use a dedicated account
+with only the permissions the exporter needs. Changing the account or image requires new approval.
+
 | Stack values | Where they take effect |
 | ------------ | ---------------------- |
 | `install`, `paused` | PlatformMonitoring lifecycle and reconciliation |

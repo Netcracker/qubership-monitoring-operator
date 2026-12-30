@@ -86,6 +86,7 @@ var _ = Describe("Network Latency Exporter", func() {
 		Expect(ds.Spec.Template.Spec.Containers[0].Env).To(ContainElement(core.EnvVar{Name: "PACKETS_NUM", Value: "17"}))
 		external := &core.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "outside", Namespace: ns.Name}}
 		Expect(k8sClient.Create(ctx, external)).To(Succeed())
+		GinkgoT().Setenv("NETWORK_LATENCY_EXPORTER_EXTERNAL_ACCOUNT", ns.Name+"/"+pm.Name+"/"+external.Name+"@"+pm.Spec.NetworkLatencyExporter.Image)
 		create := false
 		pm.Spec.NetworkLatencyExporter.CreateServiceAccount = &create
 		pm.Spec.NetworkLatencyExporter.ServiceAccountName = external.Name

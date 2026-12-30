@@ -40,6 +40,8 @@ jobs:
           CHART_PATH: ${{ inputs.path-to-chart }}
         run: |
           set -euo pipefail
+          # The shared Docker action lowercases custom image tags.
+          [[ "$APP_VERSION" == "${APP_VERSION,,}" ]] || exit 1
           for version in "$APP_VERSION" "$CHART_VERSION"; do
             [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+(-[a-zA-Z0-9.-]+)?$ ]] || exit 1
           done

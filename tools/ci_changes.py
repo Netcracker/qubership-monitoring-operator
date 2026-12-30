@@ -108,15 +108,20 @@ def needs_integration(path):
     )
 
 
-def component_is_current(scope, ref="FETCH_HEAD"):
-    # Compare exactly the inputs that would schedule another component publication.
-    module = MODULES[scope]
+def changed_build_inputs(ref):
     remote = json.loads(subprocess.check_output(["git", "show", ref + ":.github/docker-release-config.json"]))
-    latest = next((item for item in remote["components"] if item["scope"] == scope), None)
-    if not latest or remote["platforms"] != CONFIG["platforms"]:
+    if remote.get("platforms") != CONFIG["platforms"]:
+        return set(MODULES)
+    previous = {item["scope"]: item for item in remote["components"] if "scope" in item}
+    return {scope for scope, module in MODULES.items() if scope not in previous or any(
+        module[key] != previous[scope][key] for key in ("name", "context", "file")
+    )}
+
+
+def component_is_current(scope, ref="FETCH_HEAD"):
+    if scope in changed_build_inputs(ref):
         return False
-    if any(module[key] != latest[key] for key in ("name", "context", "file")):
-        return False
+    module = MODULES[scope]
     paths = subprocess.check_output([
         "git", "diff", "--no-renames", "--name-only", "-z", "HEAD", ref, "--", module["context"],
     ])
@@ -175,6 +180,8 @@ def select(event, payload, pr_head=""):
             ".github/workflows/build.yaml", ".github/workflows/integration-tests.yaml", "Makefile", ".dockerignore",
         }:
             publish.update({"operator", "transfer"})
+        elif path == ".github/docker-release-config.json":
+            publish.update(changed_build_inputs(commit_id(payload["before"])))
         elif targets != ALL:
             publish.update(targets & ({"operator", "transfer"} | set(MODULES)))
     return selected, publish, integration_allowed and any(map(needs_integration, paths))
@@ -196,7 +203,9 @@ def matrices(selected):
     tests = [c for key, c in MODULES.items() if c.get("integration") and (
         key in selected or "go" in selected or "charts" in selected
     )]
-    return {"modules": modules, "standalone": charts, "component_tests": tests}
+    cases = [dict(module, scenario="install") for module in tests]
+    cases.extend(dict(m, scenario="migration") for m in tests if m["scope"] == "network-latency-exporter")
+    return {"modules": modules, "standalone": charts, "component_tests": cases}
 
 
 def component_publications(event, payload, candidates, enabled):

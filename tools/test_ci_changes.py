@@ -191,6 +191,27 @@ class ChangeTests(unittest.TestCase):
         release["release"]["tag_name"] = "version-exporter/v1.0.0"
         self.assertEqual(select("release", release), (set(), set(), False))
 
+    @patch("tools.ci_changes.subprocess.check_output")
+    @patch("tools.ci_changes.subprocess.run")
+    def test_registry_changes_replace_stale_publications(self, run, output):
+        run.return_value.returncode = 0
+        run.return_value.stdout = b".github/docker-release-config.json\0"
+        event = {"ref": "refs/heads/main", "before": BASE, "after": HEAD}
+        output.return_value = json.dumps({"components": [{"name": "legacy"}], "platforms": load_config()["platforms"]})
+        self.assertIn(NLE, select("push", event)[1])
+        for field in ("platforms", "file", "name", "context", "description"):
+            config = load_config()
+            previous = next(item for item in config["components"] if item["scope"] == NLE)
+            if field == "platforms":
+                config[field] = "linux/amd64"
+            else:
+                previous[field] = "old"
+            output.side_effect = [json.dumps(config), json.dumps(config), b""]
+            with self.subTest(field=field):
+                published = select("push", event)[1]
+                self.assertEqual(NLE in published, field != "description")
+                self.assertEqual(component_is_current(NLE), NLE not in published)
+
     def test_scoped_component_release(self):
         ref = {"ref": f"refs/tags/{NLE}/v2.11.1"}
         selected, publish, integration = select("push", ref)
@@ -225,10 +246,11 @@ class ChangeTests(unittest.TestCase):
 
     def test_component_matrices(self):
         module = MODULES[NLE]
-        self.assertEqual(matrices({NLE}), {"modules": [module], "standalone": [], "component_tests": [module]})
+        cases = [dict(module, scenario=case) for case in ("install", "migration")]
+        self.assertEqual(matrices({NLE}), {"modules": [module], "standalone": [], "component_tests": cases})
         self.assertEqual(matrices({"chart:" + NLE})["standalone"], [module])
-        self.assertIn(module, matrices({"go"})["component_tests"])
-        self.assertIn(module, matrices({"charts"})["component_tests"])
+        self.assertEqual(matrices({"go"})["component_tests"], cases)
+        self.assertEqual(matrices({"charts"})["component_tests"], cases)
         self.assertFalse(matrices({"transfer"})["component_tests"])
 
     def test_second_module_is_selected_independently(self):
@@ -237,7 +259,7 @@ class ChangeTests(unittest.TestCase):
         with patch.dict(MODULES, {"version-exporter": other}):
             selected = checks("components/version-exporter/cmd/main.go")
             self.assertEqual(matrices(selected)["modules"], [other])
-            self.assertEqual(matrices(selected)["component_tests"], [other])
+            self.assertEqual(matrices(selected)["component_tests"], [dict(other, scenario="install")])
             ref = {"ref": "refs/tags/version-exporter/v1.2.3"}
             selected, publish, _ = select("push", ref)
             self.assertEqual(matrices(selected)["standalone"], [other])

@@ -22,12 +22,12 @@ chart = Path("charts/qubership-monitoring-operator")
 resources = [kind + "/" + name for kind in ("daemonset", "service", "servicemonitor", "serviceaccount")]
 
 
-def kubectl(*args, body=None):
+def kubectl(*args, body=None, stderr=None):
     timeout = "200s" if args[0] in ("wait", "rollout") else "30s"
     scope = [] if args[1] in ("namespace", "clusterrole", "clusterrolebinding") else ["-n", namespace]
     return subprocess.check_output(
         ["kubectl", "--request-timeout=" + timeout, *scope, *args], text=True,
-        input=json.dumps(body) if body else None,
+        input=json.dumps(body) if body else None, stderr=stderr,
     ).strip()
 
 
@@ -104,8 +104,35 @@ def check_workload():
     container = ds["spec"]["template"]["spec"]["containers"][0]
     assert container["image"] == exporter
     env = {item["name"]: item.get("value") for item in container["env"]}
-    assert env["REQUEST_TIMEOUT"] == "5" and env["PACKETS_NUM"] == "7"
-    assert get(resources[2])["spec"]["endpoints"][0]["interval"] == "45s"
+    actual = {
+        "REQUEST_TIMEOUT": env.get("REQUEST_TIMEOUT"),
+        "PACKETS_NUM": env.get("PACKETS_NUM"),
+        "interval": get(resources[2])["spec"]["endpoints"][0].get("interval"),
+    }
+    expected = {"REQUEST_TIMEOUT": "5", "PACKETS_NUM": "7", "interval": "45s"}
+    assert actual == expected, f"Expected {expected}, got {actual}"
+
+
+def wait_for_legacy_metrics():
+    url = f"/api/v1/namespaces/{namespace}/services/{name}:metrics/proxy/metrics"
+    last_error = "build metric missing"
+
+    def ready():
+        nonlocal last_error
+        try:
+            metrics = kubectl("get", "--raw", url, stderr=subprocess.PIPE)
+        except subprocess.CalledProcessError as err:
+            last_error = err.stderr.strip() if err.stderr else str(err)
+            return False
+        if "network_latency_exporter_build_info" in metrics:
+            return True
+        last_error = "build metric missing"
+        return False
+
+    try:
+        wait_for(ready, "Legacy metrics unavailable")
+    except TimeoutError as err:
+        raise TimeoutError(f"{err}: {last_error}") from err
 
 
 def upgrade(legacy):
@@ -125,8 +152,7 @@ def upgrade(legacy):
     assert not original.get("ownerReferences")
     wait_for(lambda: any(s.get("addresses") for s in get("endpoints/" + name).get("subsets", [])),
              "Legacy Service has no ready endpoints")
-    assert "network_latency_exporter_build_info" in kubectl(
-        "get", "--raw", f"/api/v1/namespaces/{namespace}/services/{name}:metrics/proxy/metrics")
+    wait_for_legacy_metrics()
     stack("upgrade", chart, operator, True, expect_rejection=True)
     assert get(resources[0])["metadata"]["uid"] == original["uid"]
     stack("upgrade", legacy, old, False)

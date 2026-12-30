@@ -360,10 +360,24 @@ func TestExternalAccountAndMonitorConflict(t *testing.T) {
 		GroupVersion: prom.SchemeGroupVersion.String(),
 		APIResources: []metav1.APIResource{{Kind: "ServiceMonitor", Name: "servicemonitors"}},
 	}}
+	operator := &core.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "monitoring-operator", Namespace: pm.Namespace}}
+	require.NoError(t, c.Create(ctx, operator))
+	cfg.ServiceAccountName = operator.Name
+	t.Setenv("NETWORK_LATENCY_EXPORTER_EXTERNAL_ACCOUNT", "")
 	_, err = r.Run(ctx, pm)
-	require.ErrorContains(t, err, `external ServiceAccount "default"`)
+	require.ErrorContains(t, err, "not approved")
+	t.Setenv("NETWORK_LATENCY_EXPORTER_EXTERNAL_ACCOUNT", "monitoring/pm/default@example/latency:1")
+	_, err = r.Run(ctx, pm)
+	require.ErrorContains(t, err, "not approved")
+	cfg.ServiceAccountName = ""
+	_, err = r.Run(ctx, pm)
+	require.ErrorContains(t, err, "not found")
 	sa := &core.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: pm.Namespace}}
 	require.NoError(t, c.Create(ctx, sa))
+	cfg.Image = "different:1"
+	_, err = r.Run(ctx, pm)
+	require.ErrorContains(t, err, "not approved")
+	cfg.Image = "example/latency:1"
 	_, err = r.Run(ctx, pm)
 	require.NoError(t, err)
 	cfg.Name = "replacement"

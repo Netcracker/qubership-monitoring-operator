@@ -60,6 +60,10 @@ spec:
             {{- end }}
           imagePullPolicy: {{ if and $latency.install (hasSuffix ":main" (include "monitoring.operator.image" .)) }}Always{{ else }}IfNotPresent{{ end }}
           env:
+            {{- if and $latency.install (not $latency.serviceAccount.create) }}
+            - name: NETWORK_LATENCY_EXPORTER_EXTERNAL_ACCOUNT
+              value: {{ printf "%s/platformmonitoring/%s@%s" .Release.Namespace ($latency.serviceAccount.name | default "default") (include "networkLatencyExporter.image" $ctx) | quote }}
+            {{- end }}
             {{- if $privileged }}
             - name: NETWORK_LATENCY_EXPORTER_PRIVILEGED_SHA256
               value: {{ include "networkLatencyExporter.spec" $ctx | fromYaml | toJson | sha256sum | quote }}

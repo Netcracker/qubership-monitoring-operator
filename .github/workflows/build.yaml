@@ -246,6 +246,7 @@ jobs:
       AWS_S3_ACCESS_KEY_SECRET: ${{ secrets.AWS_S3_ACCESS_KEY_SECRET }}
 
   component-tests:
+    name: ${{ matrix.component.scope }} / ${{ matrix.component.scenario }}
     needs: changes
     if: >-
       (github.event_name == 'push' || github.event_name == 'pull_request') &&
@@ -261,7 +262,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Check out the bundled NLE chart before controller management
-        if: matrix.component.scope == 'network-latency-exporter'
+        if: matrix.component.scenario == 'migration'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -275,6 +276,7 @@ jobs:
           COMPONENT_FILE: ${{ matrix.component.file }}
           COMPONENT_CONTEXT: ${{ matrix.component.context }}
           TEST: ${{ matrix.component.integration }}
+          SCENARIO: ${{ matrix.component.scenario }}
         run: |
           docker build -f cmd/operator/Dockerfile -t operator:ci .
           docker build -f "$COMPONENT_FILE" -t component:ci "$COMPONENT_CONTEXT"
@@ -285,12 +287,13 @@ jobs:
           chmod +x "$kind"
           "$kind" create cluster --wait 120s
           "$kind" load docker-image operator:ci component:ci
-          if [[ "$TEST" == test/component/network-latency-exporter.py ]]; then
+          if [[ "$SCENARIO" == migration ]]; then
             kubectl apply --server-side -f test/legacy/charts/qubership-monitoring-crds/crds/
             python3 "$TEST" operator:ci component:ci --upgrade-from test/legacy/charts/qubership-monitoring-operator
+          else
+            kubectl apply --server-side -f charts/qubership-monitoring-crds/crds/
+            python3 "$TEST" operator:ci component:ci
           fi
-          kubectl apply --server-side -f charts/qubership-monitoring-crds/crds/
-          python3 "$TEST" operator:ci component:ci
 
   publish-component:
     needs: [changes, multiplatform_build, ci-gate, chart-gate]

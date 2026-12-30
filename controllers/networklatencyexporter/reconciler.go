@@ -3,6 +3,7 @@ package networklatencyexporter
 import (
 	"context"
 	"fmt"
+	"os"
 
 	mon "github.com/Netcracker/qubership-monitoring-operator/api/v1"
 	"github.com/Netcracker/qubership-monitoring-operator/controllers/utils"
@@ -70,6 +71,11 @@ func (r Reconciler) Run(ctx context.Context, cr *mon.PlatformMonitoring) (string
 			return "", err
 		}
 	} else {
+		// Editing PlatformMonitoring must not grant access to arbitrary namespace identities.
+		grant := cr.Namespace + "/" + cr.Name + "/" + sa + "@" + c.Image
+		if os.Getenv("NETWORK_LATENCY_EXPORTER_EXTERNAL_ACCOUNT") != grant {
+			return "", fmt.Errorf("external ServiceAccount %q is not approved for this exporter image", sa)
+		}
 		account := &core.ServiceAccount{}
 		if err := r.Client.Get(ctx, client.ObjectKey{Namespace: cr.Namespace, Name: sa}, account); err != nil {
 			return "", fmt.Errorf("external ServiceAccount %q: %w", sa, err)
