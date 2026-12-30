@@ -217,13 +217,14 @@ func syncDaemonSet(existing, desired *apps.DaemonSet) bool {
 	)
 }
 
-// Sibling uninstall handlers delete Services and ServiceMonitors by name
-// even when their components are disabled.
+// Reserve sibling resource names before creation. Disabled controllers can
+// delete them during cleanup and paused controllers can overwrite them on resume.
 func reservedWorkloadName(namespace, name string, monitorEnabled bool) bool {
 	switch name {
 	case utils.NodeExporterComponentName, utils.KubestatemetricsComponentName,
 		utils.PrometheusOperatorComponentName, utils.VmOperatorComponentName,
-		utils.AlertManagerComponentName, utils.PushgatewayComponentName:
+		utils.AlertManagerComponentName, utils.PushgatewayComponentName,
+		utils.VmKubeletName, utils.VmKubeSchedulerName, utils.VmKubeControllerManagerName:
 		return true
 	}
 	component, prefixed := strings.CutPrefix(name, namespace+"-")

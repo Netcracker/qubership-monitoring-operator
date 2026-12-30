@@ -707,6 +707,7 @@ func TestExporterDeploymentApprovals(t *testing.T) {
 			}
 			if tc.binding != "" {
 				require.Equal(t, tc.binding, binding.Name)
+				require.Equal(t, rbac.RoleRef{APIGroup: rbac.GroupName, Kind: "ClusterRole", Name: tc.binding}, binding.RoleRef)
 				require.Equal(t, binding.Name, env[bindingEnv])
 				account := "network-latency-exporter"
 				if tc.name == "custom" {
@@ -953,6 +954,7 @@ func TestExternalApprovalPreservesManagedOwnership(t *testing.T) {
 func TestSiblingResourceNamesRejectedBeforeCreation(t *testing.T) {
 	t.Setenv(bindingEnv, "")
 	for _, name := range []string{"node-exporter", "kube-state-metrics", "prometheus-operator", "victoriametrics-operator", "alertmanager", "pushgateway",
+		"kubelet", "kube-scheduler", "kube-controller-manager",
 		"monitoring-node-exporter", "monitoring-kube-state-metrics", "monitoring-victoriametrics-operator", "monitoring-pushgateway",
 		"monitoring-kube-apiserver-service-monitor", "monitoring-kubelet-service-monitor", "monitoring-core-dns-service-monitor",
 		"monitoring-openshift-apiserver-service-monitor", "monitoring-openshift-apiserver-operator-service-monitor",
