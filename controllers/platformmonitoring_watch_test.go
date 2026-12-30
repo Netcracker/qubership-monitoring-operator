@@ -83,6 +83,19 @@ func TestPlatformMonitoringPredicate(t *testing.T) {
 		},
 	}
 
+	t.Run("relist rechecks exporter grants", func(t *testing.T) {
+		for _, unknown := range []bool{false, true} {
+			if !p.Delete(event.DeleteEvent{Object: oldObj, DeleteStateUnknown: unknown}) {
+				t.Fatalf("parent deletion must enqueue (unknown=%t)", unknown)
+			}
+		}
+		replacement := oldObj.DeepCopy()
+		replacement.UID = "replacement"
+		if !p.Update(event.UpdateEvent{ObjectOld: oldObj, ObjectNew: replacement}) {
+			t.Fatal("a replacement parent with the same generation must enqueue")
+		}
+	})
+
 	t.Run("status-only skipped", func(t *testing.T) {
 		newObj := oldObj.DeepCopy()
 		newObj.ResourceVersion = "2"

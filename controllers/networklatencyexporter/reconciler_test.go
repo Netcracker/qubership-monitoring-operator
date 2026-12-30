@@ -668,6 +668,7 @@ func TestExporterDeploymentApprovals(t *testing.T) {
 	}{
 		{"managed", "", "monitoring-network-latency-exporter"},
 		{"custom", "name=custom", "monitoring-custom"},
+		{"net-raw", "name=probe,networkLatencyExporter.rbac.allowNetRaw=true", "monitoring-probe"},
 		{"external", "serviceAccount.create=false,networkLatencyExporter.serviceAccount.name=existing", ""},
 		{"privileged", "rbac.privileged=true", "monitoring-network-latency-exporter"},
 	} {
@@ -714,6 +715,12 @@ func TestExporterDeploymentApprovals(t *testing.T) {
 				require.Equal(t, "monitoring/platformmonitoring/existing@example/latency:1", env[externalAccountEnv])
 			} else {
 				require.NotContains(t, env, externalAccountEnv)
+			}
+			const raw = "NETWORK_LATENCY_EXPORTER_NET_RAW"
+			if tc.name == "net-raw" {
+				require.Equal(t, "monitoring/platformmonitoring/probe@example/latency:1", env[raw])
+			} else {
+				require.NotContains(t, env, raw)
 			}
 			const checksum = "NETWORK_LATENCY_EXPORTER_PRIVILEGED_SHA256"
 			if tc.name != "privileged" {

@@ -21,8 +21,8 @@ import (
 // and other metadata-only churn is ignored.
 func platformMonitoringPredicate() predicate.Predicate {
 	return predicate.Funcs{
-		CreateFunc: func(e event.CreateEvent) bool { return true },
-		DeleteFunc: func(e event.DeleteEvent) bool { return !e.DeleteStateUnknown },
+		// Accept all creates and deletes, including relist tombstones. Reconcile
+		// checks the live parent before revoking a managed exporter grant.
 		UpdateFunc: func(e event.UpdateEvent) bool {
 			if e.ObjectOld == nil || e.ObjectNew == nil {
 				return false
@@ -30,7 +30,7 @@ func platformMonitoringPredicate() predicate.Predicate {
 			if e.ObjectOld.GetDeletionTimestamp().IsZero() && !e.ObjectNew.GetDeletionTimestamp().IsZero() {
 				return true
 			}
-			if e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration() {
+			if e.ObjectOld.GetUID() != e.ObjectNew.GetUID() || e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration() {
 				return true
 			}
 			if !labels.Equals(e.ObjectOld.GetLabels(), e.ObjectNew.GetLabels()) {
