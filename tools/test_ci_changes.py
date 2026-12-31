@@ -122,6 +122,33 @@ class ChangeTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     load_config()
 
+    def test_manual_stack_publication(self):
+        stack = {"qubership-monitoring-operator", "qubership-monitoring-transfer",
+                 "qubership-monitoring-int-tests", "qubership-etcd-certs-to-secret"}
+        with TemporaryDirectory() as directory:
+            event = Path(directory) / "event.json"
+            for ref, dry_run, allowed in [
+                ("refs/heads/main", "false", True),
+                ("refs/tags/v1.2.3", False, True),
+                ("refs/heads/main", "true", False),
+                ("refs/heads/main", None, False),
+                ("refs/heads/topic", "false", False),
+                ("refs/tags/network-latency-exporter/v1.2.3", "false", False),
+                ("refs/tags/vendor/v1.2.3", "false", False),
+            ]:
+                inputs = {} if dry_run is None else {"dry-run": dry_run}
+                event.write_text(json.dumps({"ref": "main", "inputs": inputs}))
+                env = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_EVENT_PATH": str(event),
+                       "GITHUB_REF": ref, "GITHUB_ACTOR": "dev", "PUBLISH_COMPONENTS": NLE}
+                output = io.StringIO()
+                with self.subTest(ref=ref, dry_run=dry_run), patch.dict(os.environ, env), \
+                        patch("sys.argv", ["ci_changes.py"]), redirect_stdout(output):
+                    main()
+                    values = dict(line.split("=", 1) for line in output.getvalue().splitlines())
+                    self.assertEqual({i["name"] for i in json.loads(values["publish"])}, stack if allowed else set())
+                    self.assertEqual(json.loads(values["component_publish"]), [])
+                    self.assertIn(NLE, {i["scope"] for i in json.loads(values["images"])})
+
     def test_manual_release_is_a_subset_of_automatic_publication(self):
         config = load_config()
         release = release_images(config)

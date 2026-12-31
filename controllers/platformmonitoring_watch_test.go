@@ -350,6 +350,43 @@ func TestOwnedChildPredicateAccountRelist(t *testing.T) {
 	}
 }
 
+func TestExporterReadinessPredicate(t *testing.T) {
+	p := ownedChildPredicate()
+	ready := &appsv1.DaemonSet{
+		ObjectMeta: metav1.ObjectMeta{UID: "ds", Generation: 2, Labels: map[string]string{
+			"monitoring.netcracker.com/network-latency-owner": "parent",
+		}},
+		Status: appsv1.DaemonSetStatus{ObservedGeneration: 2, DesiredNumberScheduled: 1,
+			CurrentNumberScheduled: 1, UpdatedNumberScheduled: 1, NumberReady: 1, NumberAvailable: 1},
+	}
+	unready := ready.DeepCopy()
+	unready.Status.NumberReady = 0
+	unready.Status.NumberAvailable = 0
+	noTargets := unready.DeepCopy()
+	noTargets.Status = appsv1.DaemonSetStatus{ObservedGeneration: 2}
+	for _, tc := range []struct {
+		name         string
+		old, current *appsv1.DaemonSet
+	}{
+		{"readiness lost", ready, unready},
+		{"readiness restored", unready, ready},
+		{"no targets", unready, noTargets},
+		{"targets returned", noTargets, unready},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old, current := tc.old.DeepCopy(), tc.current.DeepCopy()
+			update := event.UpdateEvent{ObjectOld: old, ObjectNew: current}
+			if !p.Update(update) {
+				t.Fatal("exporter status transition must enqueue")
+			}
+			old.Labels, current.Labels = nil, nil
+			if p.Update(update) {
+				t.Fatal("unmarked DaemonSet status transition must stay filtered")
+			}
+		})
+	}
+}
+
 func TestExporterRelistEvents(t *testing.T) {
 	const marker = "monitoring.netcracker.com/network-latency-owner"
 	p := ownedChildPredicate()

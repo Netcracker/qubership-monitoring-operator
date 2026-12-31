@@ -131,6 +131,13 @@ def commit_id(value):
 
 
 def select(event, payload, pr_head=""):
+    if event == "workflow_dispatch":
+        ref = payload.get("ref", "")
+        trusted = ref == "refs/heads/main" or re.fullmatch(r"refs/tags/v[^/]*", ref)
+        dry_run = payload.get("inputs", {}).get("dry-run")
+        if trusted and (dry_run is False or dry_run == "false"):
+            return ALL, {"operator", "transfer"}, False
+        return ALL, set(), False
     if event == "push" and payload.get("deleted"):
         return set(), set(), False
     if event == "push" and payload["ref"].startswith("refs/tags/") and "/" in payload["ref"][10:]:
@@ -242,6 +249,9 @@ def main():
         return
     event = os.environ["GITHUB_EVENT_NAME"]
     payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+    if event == "workflow_dispatch":
+        # The dispatch payload may contain a short ref. Use the runner's fully qualified ref.
+        payload["ref"] = os.environ["GITHUB_REF"]
     selected, publish, integration = select(event, payload, os.environ.get("OPEN_PR_HEAD", ""))
     print("integration=" + json.dumps(integration))
     enabled = os.environ.get("PUBLISH_COMPONENTS", "").split()

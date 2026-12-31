@@ -13,11 +13,11 @@ on:
       tags:
         type: string
         default: ''
-        description: 'Accepted for compatibility. Manual builds never publish tags.'
+        description: 'Accepted for compatibility. Image tags are derived from the selected ref.'
       dry-run:
         type: boolean
         default: true
-        description: 'Accepted for compatibility. Manual builds always run without publishing.'
+        description: 'Disable to publish stack images from main or an operator v* tag. Independent components are excluded.'
 
 permissions:
   contents: read
@@ -100,7 +100,9 @@ jobs:
   multiplatform_publish:
     needs: [changes]
     if: >-
-      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      ((github.event_name == 'workflow_dispatch' && inputs.dry-run == false &&
+        (github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '/')))) ||
+       (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
        (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
        (github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v'))) &&
       needs.changes.outputs.publish != '[]' &&
