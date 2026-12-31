@@ -374,8 +374,9 @@ func TestExporterRelistEvents(t *testing.T) {
 			}
 			replacement := obj.DeepCopyObject().(client.Object)
 			replacement.SetUID("replacement")
+			replacement.SetAnnotations(nil)
 			if !p.Update(event.UpdateEvent{ObjectOld: obj, ObjectNew: replacement}) {
-				t.Fatal("replacement between relists must enqueue a live ownership check")
+				t.Fatal("unmarked replacement must enqueue when the original has the owner annotation")
 			}
 		})
 	}

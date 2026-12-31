@@ -100,7 +100,12 @@ const (
 // For more details, check Reconcile and its Result here:
 // - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.7.0/pkg/reconcile
 func (r *PlatformMonitoringReconciler) Reconcile(context context.Context, request ctrl.Request) (ctrl.Result, error) {
-	// Fetch the PlatformMonitoring instance
+	// Cluster-scoped events can reference another installation. The direct API
+	// reader bypasses the manager cache's namespace filter, including for cleanup.
+	if ns := os.Getenv("WATCH_NAMESPACE"); ns != "" && request.Namespace != ns {
+		return ctrl.Result{}, nil
+	}
+
 	customResourceInstance := &qubershiporgv1.PlatformMonitoring{}
 	// Read the current status before comparing it with child readiness. A second
 	// watch event may arrive before the cache observes our preceding status write.

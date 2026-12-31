@@ -699,6 +699,42 @@ func TestReconcileNetworkLatencyExporterLifecycle(t *testing.T) {
 	}
 }
 
+func TestReconcileWatchNamespace(t *testing.T) {
+	ctx := t.Context()
+	r, c := newStatusTestReconciler(t)
+	// An SCC outside the cache can still enqueue its annotated owner.
+	scc := &unstructured.Unstructured{}
+	scc.SetAnnotations(map[string]string{
+		nodeExporterSCCOwnerNameAnnotation:      "platformmonitoring",
+		nodeExporterSCCOwnerNamespaceAnnotation: "installation-b",
+	})
+	requests := r.mapSecurityContextConstraintsToPlatformMonitorings(ctx, scc)
+	require.Len(t, requests, 1)
+	req := requests[0]
+	require.Equal(t, "installation-b", req.Namespace)
+
+	read := fmt.Errorf("direct parent read")
+	var reads int
+	r.APIReader = interceptor.NewClient(c.Client.(client.WithWatch), interceptor.Funcs{
+		Get: func(_ context.Context, _ client.WithWatch, key client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+			reads++
+			require.Equal(t, req.NamespacedName, key)
+			return read
+		},
+	})
+	t.Setenv("WATCH_NAMESPACE", "installation-a")
+	result, err := r.Reconcile(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, ctrl.Result{}, result)
+	require.Zero(t, reads)
+
+	for _, ns := range []string{"installation-b", ""} {
+		t.Setenv("WATCH_NAMESPACE", ns)
+		_, err = r.Reconcile(ctx, req)
+		require.ErrorIs(t, err, read, "WATCH_NAMESPACE=%q", ns)
+	}
+}
+
 func TestDeletedExporterParentRetriesRevocation(t *testing.T) {
 	ctx := t.Context()
 	name := "monitoring-latency"
