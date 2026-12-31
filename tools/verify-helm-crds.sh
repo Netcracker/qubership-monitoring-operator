@@ -271,8 +271,11 @@ helm template monitoring "${chart_dir}" \
     --set prometheus.install=true \
     >"${rendered_manifest}"
 
-"${yq_binary}" eval-all -e 'select(.kind == "PlatformMonitoring") | .spec' \
-    "${rendered_manifest}" >"${platform_monitoring_spec}"
+if ! "${yq_binary}" eval-all -e 'select(.kind == "PlatformMonitoring") | .spec' \
+    "${rendered_manifest}" >"${platform_monitoring_spec}"; then
+    echo "Expected a PlatformMonitoring resource with a spec in the Helm render with prometheus.install=true." >&2
+    exit 1
+fi
 
 # Renovate maintains the versions in the chart. Assert the migrated repositories
 # at their actual fields and require version pins without duplicating those tags.
