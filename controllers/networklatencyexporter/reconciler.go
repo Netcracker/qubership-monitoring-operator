@@ -148,6 +148,17 @@ func ready(ds *apps.DaemonSet) bool {
 		s.NumberReady == s.DesiredNumberScheduled && s.NumberMisscheduled == 0
 }
 
+// HasWorkloadMarker is a watch hint only. Reconciliation checks live UIDs
+// and controller references before modifying any existing resource.
+func HasWorkloadMarker(obj client.Object) bool {
+	switch obj.(type) {
+	case *apps.DaemonSet, *core.Service, *prom.ServiceMonitor:
+		return obj.GetLabels()[ownerLabel] != "" || obj.GetAnnotations()[ownerLabel] != ""
+	default:
+		return false
+	}
+}
+
 // ReadinessChanged is intentionally limited to exporter DaemonSets.
 func ReadinessChanged(old, current client.Object) bool {
 	a, ok := old.(*apps.DaemonSet)

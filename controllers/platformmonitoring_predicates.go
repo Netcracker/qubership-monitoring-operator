@@ -41,6 +41,13 @@ func platformMonitoringPredicate() predicate.Predicate {
 	}
 }
 
+// A relist can reveal a deletion or a replacement under the same name.
+// Verify account grants and exporter availability even without periodic repair.
+func recheckOnRelist(obj client.Object) bool {
+	_, account := obj.(*corev1.ServiceAccount)
+	return account || networklatencyexporter.HasWorkloadMarker(obj)
+}
+
 // ownedChildPredicate enqueues an owned child on create, confirmed delete, a
 // generation or label change, or a body change while generation stays 0.
 // Only readiness transitions of managed latency DaemonSets enqueue on status changes.
@@ -48,16 +55,13 @@ func ownedChildPredicate() predicate.Predicate {
 	return predicate.Funcs{
 		CreateFunc: func(e event.CreateEvent) bool { return true },
 		DeleteFunc: func(e event.DeleteEvent) bool {
-			// A relist can reveal a missed deletion. Recheck name-based RBAC
-			// against the live account UID even if the cached object was stale.
-			_, account := e.Object.(*corev1.ServiceAccount)
-			return !e.DeleteStateUnknown || account
+			return !e.DeleteStateUnknown || recheckOnRelist(e.Object)
 		},
 		UpdateFunc: func(e event.UpdateEvent) bool {
 			if e.ObjectOld == nil || e.ObjectNew == nil {
 				return false
 			}
-			if _, account := e.ObjectOld.(*corev1.ServiceAccount); account && e.ObjectOld.GetUID() != e.ObjectNew.GetUID() {
+			if e.ObjectOld.GetUID() != e.ObjectNew.GetUID() && recheckOnRelist(e.ObjectOld) {
 				return true
 			}
 			if e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration() {

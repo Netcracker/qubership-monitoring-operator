@@ -9,6 +9,7 @@ import (
 	"github.com/Netcracker/qubership-monitoring-operator/controllers/utils"
 	grafv1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
 	secv1 "github.com/openshift/api/security/v1"
+	promv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -346,6 +347,37 @@ func TestOwnedChildPredicateAccountRelist(t *testing.T) {
 	replacement.UID = "replacement"
 	if !p.Update(event.UpdateEvent{ObjectOld: sa, ObjectNew: replacement}) {
 		t.Fatal("an account replaced between relists must trigger live grant verification")
+	}
+}
+
+func TestExporterRelistEvents(t *testing.T) {
+	const marker = "monitoring.netcracker.com/network-latency-owner"
+	p := ownedChildPredicate()
+	for kind, obj := range map[string]client.Object{
+		"DaemonSet": &appsv1.DaemonSet{}, "Service": &corev1.Service{}, "ServiceMonitor": &promv1.ServiceMonitor{},
+	} {
+		t.Run(kind, func(t *testing.T) {
+			obj.SetUID("original")
+			obj.SetGeneration(1)
+			deletion := event.DeleteEvent{Object: obj, DeleteStateUnknown: true}
+			if p.Delete(deletion) {
+				t.Fatal("unmarked tombstone must stay filtered")
+			}
+			obj.SetLabels(map[string]string{marker: "parent"})
+			if !p.Delete(deletion) {
+				t.Fatal("missed exporter deletion must enqueue from the label")
+			}
+			obj.SetLabels(nil)
+			obj.SetAnnotations(map[string]string{marker: "parent"})
+			if !p.Delete(deletion) {
+				t.Fatal("missed exporter deletion must enqueue from the backup annotation")
+			}
+			replacement := obj.DeepCopyObject().(client.Object)
+			replacement.SetUID("replacement")
+			if !p.Update(event.UpdateEvent{ObjectOld: obj, ObjectNew: replacement}) {
+				t.Fatal("replacement between relists must enqueue a live ownership check")
+			}
+		})
 	}
 }
 
