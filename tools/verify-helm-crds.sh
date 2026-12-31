@@ -839,9 +839,12 @@ verify_rendered_resource_count "${rendered_manifest}" \
     '.metadata.name == "monitoring-rbac-cleanup-hook"' \
     4 "post-delete cluster RBAC cleanup resources when VM CR deletion is disabled"
 
-victoriametrics_operator_image="$("${yq_binary}" eval -e \
-    '.spec.template.spec.containers[] | select(.name == "victoriametrics-operator") | .image' \
-    "${victoriametrics_deployment}")"
+if ! victoriametrics_operator_image="$("${yq_binary}" eval -e \
+    '.spec.template.spec.containers[] | select(.name == "victoriametrics-operator") | .image | select(. != null and . != "")' \
+    "${victoriametrics_deployment}")"; then
+    echo "Could not read the image for container victoriametrics-operator in ${victoriametrics_deployment}." >&2
+    exit 1
+fi
 chart_victoriametrics_operator_image="$("${yq_binary}" eval -e '.victoriametrics.vmOperator.image' \
     "${platform_monitoring_spec}")"
 if [[ "${victoriametrics_operator_image#docker.io/}" != "${chart_victoriametrics_operator_image#docker.io/}" ]]; then
