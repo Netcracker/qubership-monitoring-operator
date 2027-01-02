@@ -1,6 +1,7 @@
 package grafana_operator
 
 import (
+	"context"
 	"testing"
 
 	monv1 "github.com/Netcracker/qubership-monitoring-operator/api/v1"
@@ -11,6 +12,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -19,6 +21,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 const testDashboardAsset = "home-dashboard.yaml"
@@ -61,7 +64,28 @@ func TestHandleGrafanaDashboardCreate(t *testing.T) {
 	got := &grafv1.GrafanaDashboard{}
 	require.NoError(t, r.Client.Get(t.Context(), client.ObjectKeyFromObject(desired), got))
 	assert.Equal(t, desired.Name, got.Name)
+	assert.False(t, got.Spec.AllowCrossNamespaceImport)
 	assert.Equal(t, desired.Spec.ResyncPeriod, got.Spec.ResyncPeriod)
+}
+
+func TestHandleGrafanaDashboardDoesNotRetryBadRequest(t *testing.T) {
+	cr := testPlatformMonitoring()
+	r := newGrafanaDashboardTestReconciler(t, cr)
+	c, ok := r.Client.(client.WithWatch)
+	require.True(t, ok)
+
+	badRequest := apierrors.NewBadRequest("Invalid dashboard")
+	var attempts int
+	r.Client = interceptor.NewClient(c, interceptor.Funcs{
+		Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error {
+			attempts++
+			return badRequest
+		},
+	})
+
+	err := r.handleGrafanaDashboard(testDashboardAsset, cr)
+	assert.ErrorIs(t, err, badRequest)
+	assert.Equal(t, 1, attempts)
 }
 
 func TestHandleGrafanaDashboardSkipsNoOpUpdate(t *testing.T) {
@@ -85,6 +109,7 @@ func TestHandleGrafanaDashboardUpdatesChangedSpec(t *testing.T) {
 
 	stale := desired.DeepCopy()
 	stale.ResourceVersion = "1"
+	stale.Spec.AllowCrossNamespaceImport = true
 	stale.Spec.ResyncPeriod = metav1.Duration{Duration: desired.Spec.ResyncPeriod.Duration * 2}
 
 	r := newGrafanaDashboardTestReconciler(t, cr, stale)
@@ -92,8 +117,73 @@ func TestHandleGrafanaDashboardUpdatesChangedSpec(t *testing.T) {
 
 	got := &grafv1.GrafanaDashboard{}
 	require.NoError(t, r.Client.Get(t.Context(), client.ObjectKeyFromObject(desired), got))
+	assert.True(t, got.Spec.AllowCrossNamespaceImport)
 	assert.Equal(t, desired.Spec.ResyncPeriod, got.Spec.ResyncPeriod)
 	assert.NotEqual(t, "1", got.ResourceVersion, "spec change must trigger Update")
+}
+
+func TestHandleGrafanaDashboardRetriesCompetingCreate(t *testing.T) {
+	cr := testPlatformMonitoring()
+	desired, err := grafanaDashboard(cr, testDashboardAsset)
+	require.NoError(t, err)
+
+	converted := desired.DeepCopy()
+	converted.Spec.AllowCrossNamespaceImport = true
+	converted.Spec.ResyncPeriod.Duration *= 2
+	r := newGrafanaDashboardTestReconciler(t, cr)
+	c, ok := r.Client.(client.WithWatch)
+	require.True(t, ok)
+	r.Client = interceptor.NewClient(c, interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			// The converter creates the dashboard after the handler reads it and before it writes.
+			require.NoError(t, c.Create(ctx, converted))
+			err := c.Create(ctx, obj, opts...)
+			require.True(t, apierrors.IsAlreadyExists(err))
+			return err
+		},
+	})
+
+	require.NoError(t, r.handleGrafanaDashboard(testDashboardAsset, cr))
+	got := &grafv1.GrafanaDashboard{}
+	require.NoError(t, r.Client.Get(t.Context(), client.ObjectKeyFromObject(desired), got))
+	assert.True(t, got.Spec.AllowCrossNamespaceImport)
+	assert.Equal(t, desired.Spec.ResyncPeriod, got.Spec.ResyncPeriod)
+}
+
+func TestHandleGrafanaDashboardRetriesUpdateConflict(t *testing.T) {
+	cr := testPlatformMonitoring()
+	desired, err := grafanaDashboard(cr, testDashboardAsset)
+	require.NoError(t, err)
+
+	stale := desired.DeepCopy()
+	stale.Spec.ResyncPeriod.Duration *= 2
+	r := newGrafanaDashboardTestReconciler(t, cr, stale)
+	c, ok := r.Client.(client.WithWatch)
+	require.True(t, ok)
+	var attempts int
+	r.Client = interceptor.NewClient(c, interceptor.Funcs{
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			attempts++
+			if attempts == 1 {
+				// Advance the resource version after the handler reads the dashboard.
+				current := &grafv1.GrafanaDashboard{}
+				require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(obj), current))
+				current.Spec.AllowCrossNamespaceImport = true
+				require.NoError(t, c.Update(ctx, current))
+				err := c.Update(ctx, obj, opts...)
+				require.True(t, apierrors.IsConflict(err))
+				return err
+			}
+			return c.Update(ctx, obj, opts...)
+		},
+	})
+
+	require.NoError(t, r.handleGrafanaDashboard(testDashboardAsset, cr))
+	assert.Equal(t, 2, attempts)
+	got := &grafv1.GrafanaDashboard{}
+	require.NoError(t, r.Client.Get(t.Context(), client.ObjectKeyFromObject(desired), got))
+	assert.True(t, got.Spec.AllowCrossNamespaceImport)
+	assert.Equal(t, desired.Spec.ResyncPeriod, got.Spec.ResyncPeriod)
 }
 
 func TestHandleGrafanaDashboardUpdatesChangedLabels(t *testing.T) {
