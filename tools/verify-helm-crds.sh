@@ -7,6 +7,7 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 yq_binary="${script_dir}/../bin/yq-4.53.2"
 temporary_dir="$(mktemp -d)"
 rendered_manifest="${temporary_dir}/manifest.yaml"
+platform_monitoring_spec="${temporary_dir}/platform-monitoring-spec.yaml"
 prometheus_empty_remote_write_manifest="${temporary_dir}/prometheus-empty-remote-write-manifest.yaml"
 prometheus_remote_write_manifest="${temporary_dir}/prometheus-remote-write-manifest.yaml"
 operator_rbac_manifest="${temporary_dir}/operator-rbac.yaml"
@@ -270,26 +271,35 @@ helm template monitoring "${chart_dir}" \
     --set prometheus.install=true \
     >"${rendered_manifest}"
 
-expected_images=(
-    "docker.io/grafana/grafana:13.4.0"
-    "docker.io/prom/alertmanager:v0.35.1"
-    "docker.io/prom/prometheus:v3.16.0"
-    "docker.io/victoriametrics/operator:v0.75.1"
-    "docker.io/victoriametrics/victoria-metrics:v1.158.0"
-    "docker.io/victoriametrics/vmagent:v1.158.0"
-    "docker.io/victoriametrics/vmalert:v1.158.0"
-    "docker.io/victoriametrics/vmauth:v1.158.0"
-    "quay.io/grafana-operator/grafana-operator:v5.24.0"
-    "quay.io/prometheus-operator/prometheus-config-reloader:v0.95.2"
-    "quay.io/prometheus-operator/prometheus-operator:v0.95.2"
-)
+if ! "${yq_binary}" eval-all -e 'select(.kind == "PlatformMonitoring") | .spec' \
+    "${rendered_manifest}" >"${platform_monitoring_spec}"; then
+    echo "Expected a PlatformMonitoring resource with a spec in the Helm render with prometheus.install=true." >&2
+    exit 1
+fi
 
-for expected_image in "${expected_images[@]}"; do
-    if ! grep -Fq "${expected_image}" "${rendered_manifest}"; then
-        echo "The chart does not render the expected migrated image ${expected_image}." >&2
+# Renovate maintains the versions in the chart. Assert the migrated repositories
+# at their actual fields and require version pins without duplicating those tags.
+image_tag_pattern='^v?[0-9]+\.[0-9]+\.[0-9]+([._-][0-9A-Za-z._-]+)?(@sha256:[0-9a-f]{64})?$'
+while read -r image_path image_repository; do
+    image_reference="$("${yq_binary}" eval "${image_path}" "${platform_monitoring_spec}")"
+    image_tag="${image_reference#"${image_repository}:"}"
+    if [[ "${image_reference}" != "${image_repository}:"* || ! "${image_tag}" =~ ${image_tag_pattern} ]]; then
+        echo "PlatformMonitoring ${image_path} must use a versioned ${image_repository} image; got ${image_reference}." >&2
         exit 1
     fi
-done
+done <<'IMAGE_REPOSITORIES'
+.grafana.image docker.io/grafana/grafana
+.grafana.operator.image quay.io/grafana-operator/grafana-operator
+.prometheus.image docker.io/prom/prometheus
+.prometheus.configReloaderImage quay.io/prometheus-operator/prometheus-config-reloader
+.prometheus.operator.image quay.io/prometheus-operator/prometheus-operator
+.victoriametrics.vmOperator.image docker.io/victoriametrics/operator
+.victoriametrics.vmSingle.image docker.io/victoriametrics/victoria-metrics
+.victoriametrics.vmAgent.image docker.io/victoriametrics/vmagent
+.victoriametrics.vmAlertManager.image docker.io/prom/alertmanager
+.victoriametrics.vmAlert.image docker.io/victoriametrics/vmalert
+.victoriametrics.vmAuth.image docker.io/victoriametrics/vmauth
+IMAGE_REPOSITORIES
 
 helm template monitoring "${chart_dir}" \
     --include-crds \
@@ -832,10 +842,16 @@ verify_rendered_resource_count "${rendered_manifest}" \
     '.metadata.name == "monitoring-rbac-cleanup-hook"' \
     4 "post-delete cluster RBAC cleanup resources when VM CR deletion is disabled"
 
-if ! "${yq_binary}" eval -e \
-    '.spec.template.spec.containers[] | select(.name == "victoriametrics-operator") | .image == "victoriametrics/operator:v0.75.1"' \
-    "${victoriametrics_deployment}" >/dev/null; then
-    echo "The VictoriaMetrics operator asset does not use v0.75.1." >&2
+if ! victoriametrics_operator_image="$("${yq_binary}" eval -e \
+    '.spec.template.spec.containers[] | select(.name == "victoriametrics-operator") | .image | select(. != null and . != "")' \
+    "${victoriametrics_deployment}")"; then
+    echo "Could not read the image for container victoriametrics-operator in ${victoriametrics_deployment}." >&2
+    exit 1
+fi
+chart_victoriametrics_operator_image="$("${yq_binary}" eval -e '.victoriametrics.vmOperator.image' \
+    "${platform_monitoring_spec}")"
+if [[ "${victoriametrics_operator_image#docker.io/}" != "${chart_victoriametrics_operator_image#docker.io/}" ]]; then
+    echo "The VictoriaMetrics operator asset uses ${victoriametrics_operator_image}; the chart uses ${chart_victoriametrics_operator_image}." >&2
     exit 1
 fi
 
