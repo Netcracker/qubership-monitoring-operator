@@ -4,6 +4,7 @@ import (
 	"reflect"
 
 	monv1 "github.com/Netcracker/qubership-monitoring-operator/api/v1"
+	"github.com/Netcracker/qubership-monitoring-operator/controllers/grafana"
 	"github.com/Netcracker/qubership-monitoring-operator/controllers/utils"
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -60,6 +61,22 @@ func ownedChildPredicate() predicate.Predicate {
 			return generationlessChildChanged(e.ObjectOld, e.ObjectNew)
 		},
 	}
+}
+
+// grafanaChildPredicate extends ownedChildPredicate for the Grafana CR. Editing or deleting, on the
+// Grafana CR, an annotation that spec.grafana.annotations sets changes neither generation nor labels,
+// so it also enqueues when ManagedAnnotationsChanged reports drift. Other annotation changes do not
+// enqueue.
+func grafanaChildPredicate() predicate.Predicate {
+	return predicate.Or(ownedChildPredicate(), predicate.Funcs{
+		CreateFunc:  func(event.CreateEvent) bool { return false },
+		DeleteFunc:  func(event.DeleteEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			return e.ObjectOld != nil && e.ObjectNew != nil &&
+				grafana.ManagedAnnotationsChanged(e.ObjectOld.GetAnnotations(), e.ObjectNew.GetAnnotations())
+		},
+	})
 }
 
 // generationlessChildChanged reports whether two generation-0 objects differ
