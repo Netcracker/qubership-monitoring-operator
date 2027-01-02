@@ -10,23 +10,43 @@ rules:
   - apiGroups:
       - ""
     resources:
-      - pods
-      - services
       - configmaps
-      - configmap
       - secrets
-      - serviceaccounts
     verbs:
-      - '*'
+      - get
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+    verbs:
+      - get
+      - list
+  - apiGroups:
+      - ""
+    resources:
+      - services
+    verbs:
+      - get
+      - list
+      - create
+      - delete
   - apiGroups:
       - apps
     resources:
       - deployments
-      - replicasets
+    verbs:
+      - get
+      - list
+      - create
+      - delete
+  - apiGroups:
+      - apps
+    resources:
       - statefulsets
       - daemonsets
     verbs:
-      - '*'
+      - get
+      - list
   - apiGroups:
       - extensions
       - networking.k8s.io
@@ -58,12 +78,6 @@ rules:
       - 'get'
       - 'delete'
       - 'watch'
-  - apiGroups:
-      - ""
-    resources:
-      - pods
-    verbs:
-      - get
   - apiGroups:
       - ''
     resources:
@@ -105,7 +119,6 @@ rules:
   - apiGroups:
       - monitoring.netcracker.com
       - autoscaling
-      - pods/prometheus_example_app_load
     resources:
       - customscalemetricrules
       - horizontalpodautoscalers

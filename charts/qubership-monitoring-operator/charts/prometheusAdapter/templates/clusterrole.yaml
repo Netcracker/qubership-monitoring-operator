@@ -95,21 +95,5 @@ rules:
       - ''
     resources:
       - nodes
-  - verbs:
-      - get
-      - list
-      - watch
-    apiGroups:
-      - metrics.k8s.io
-    resources:
-      - '*'
-  - verbs:
-      - get
-      - list
-      - watch
-    apiGroups:
-      - custom.metrics.k8s.io
-    resources:
-      - '*'
 {{- end }}
 {{- end }}

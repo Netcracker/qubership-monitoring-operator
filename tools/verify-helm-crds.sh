@@ -429,9 +429,12 @@ verify_text_excludes() {
     fi
 }
 
-for grafana_rbac in "${grafana_cluster_role}" "${grafana_role}"; do
-    verify_rbac_resource "${grafana_rbac}" grafana.integreatly.org '*/finalizers' update
-    verify_rbac_resource "${grafana_rbac}" grafana.integreatly.org '*/finalizers' patch
+for grafana_rbac in "${grafana_cluster_role}" "${grafana_role}" "${operator_rbac_manifest}" "${operator_role_manifest}"; do
+    verify_text_excludes "${grafana_rbac}" '*/finalizers' "wildcard finalizer permissions"
+    for grafana_crd in "${chart_dir}"/charts/grafana/crds/grafana.integreatly.org_*.yaml; do
+        grafana_resource="$("${yq_binary}" eval '.spec.names.plural' "${grafana_crd}")"
+        verify_exact_rbac_verbs "${grafana_rbac}" grafana.integreatly.org "${grafana_resource}/finalizers" "patch,update"
+    done
 done
 verify_rbac_resource "${grafana_cluster_role}" events.k8s.io events create
 verify_rbac_resource "${grafana_cluster_role}" events.k8s.io events patch
@@ -500,14 +503,10 @@ for prometheus_finalizer in alertmanagerconfigs/finalizers podmonitors/finalizer
 done
 verify_rbac_can_delegate "${operator_role_manifest}" "${grafana_role}"
 verify_rbac_can_delegate "${operator_role_manifest}" "${victoriametrics_role}"
-verify_rbac_resource "${operator_rbac_manifest}" grafana.integreatly.org '*/finalizers' update
-verify_rbac_resource "${operator_rbac_manifest}" grafana.integreatly.org '*/finalizers' patch
 verify_rbac_resource "${operator_rbac_manifest}" events.k8s.io events create
 verify_rbac_resource "${operator_rbac_manifest}" events.k8s.io events patch
 verify_rbac_resource "${operator_rbac_manifest}" route.openshift.io routes patch
 verify_rbac_resource "${operator_rbac_manifest}" route.openshift.io routes/custom-host patch
-verify_rbac_resource "${operator_role_manifest}" grafana.integreatly.org '*/finalizers' update
-verify_rbac_resource "${operator_role_manifest}" grafana.integreatly.org '*/finalizers' patch
 verify_rbac_resource "${operator_role_manifest}" route.openshift.io routes patch
 verify_rbac_resource "${operator_role_manifest}" route.openshift.io routes/custom-host patch
 verify_exact_rbac_verbs "${operator_role_manifest}" events.k8s.io events "create,patch"
