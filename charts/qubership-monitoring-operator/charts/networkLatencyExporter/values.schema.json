@@ -76,10 +76,21 @@
             "description": "The number of packets to send per probe",
             "default": 10
         },
+        "paused": {
+            "type": "boolean",
+            "default": false
+        },
+        "priorityClassName": {
+            "type": "string"
+        },
         "rbac": {
             "type": "object",
             "description": "RBAC configuration for network-latency-exporter",
             "properties": {
+                "allowNetRaw": {
+                    "type": "boolean",
+                    "default": false
+                },
                 "createClusterRole": {
                     "type": "boolean",
                     "description": "Allow creating ClusterRole. If set to false, ClusterRole must be created manually",
@@ -193,6 +204,26 @@
                     "type": "string",
                     "description": "Scraping timeout for Prometheus",
                     "default": "20s"
+                }
+            },
+            "if": {
+                "properties": {
+                    "enabled": {
+                        "const": true
+                    }
+                },
+                "required": [
+                    "enabled"
+                ]
+            },
+            "then": {
+                "properties": {
+                    "interval": {
+                        "pattern": "^(0|(([0-9]+)y)?(([0-9]+)w)?(([0-9]+)d)?(([0-9]+)h)?(([0-9]+)m)?(([0-9]+)s)?(([0-9]+)ms)?)$"
+                    },
+                    "scrapeTimeout": {
+                        "pattern": "^(0|(([0-9]+)y)?(([0-9]+)w)?(([0-9]+)d)?(([0-9]+)h)?(([0-9]+)m)?(([0-9]+)s)?(([0-9]+)ms)?)$"
+                    }
                 }
             }
         },

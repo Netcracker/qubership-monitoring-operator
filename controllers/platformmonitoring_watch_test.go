@@ -9,6 +9,7 @@ import (
 	"github.com/Netcracker/qubership-monitoring-operator/controllers/utils"
 	grafv1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
 	secv1 "github.com/openshift/api/security/v1"
+	promv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -82,6 +83,19 @@ func TestPlatformMonitoringPredicate(t *testing.T) {
 			Annotations:     map[string]string{"k": "v"},
 		},
 	}
+
+	t.Run("relist rechecks exporter grants", func(t *testing.T) {
+		for _, unknown := range []bool{false, true} {
+			if !p.Delete(event.DeleteEvent{Object: oldObj, DeleteStateUnknown: unknown}) {
+				t.Fatalf("parent deletion must enqueue (unknown=%t)", unknown)
+			}
+		}
+		replacement := oldObj.DeepCopy()
+		replacement.UID = "replacement"
+		if !p.Update(event.UpdateEvent{ObjectOld: oldObj, ObjectNew: replacement}) {
+			t.Fatal("a replacement parent with the same generation must enqueue")
+		}
+	})
 
 	t.Run("status-only skipped", func(t *testing.T) {
 		newObj := oldObj.DeepCopy()
@@ -323,6 +337,88 @@ func TestWatchBasedReconcileEnv(t *testing.T) {
 	}
 }
 
+func TestOwnedChildPredicateAccountRelist(t *testing.T) {
+	p := ownedChildPredicate()
+	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "latency", Namespace: "monitoring", UID: "original"}}
+	if !p.Delete(event.DeleteEvent{Object: sa, DeleteStateUnknown: true}) {
+		t.Fatal("a missed ServiceAccount deletion must trigger live grant verification")
+	}
+	replacement := sa.DeepCopy()
+	replacement.UID = "replacement"
+	if !p.Update(event.UpdateEvent{ObjectOld: sa, ObjectNew: replacement}) {
+		t.Fatal("an account replaced between relists must trigger live grant verification")
+	}
+}
+
+func TestExporterReadinessPredicate(t *testing.T) {
+	p := ownedChildPredicate()
+	ready := &appsv1.DaemonSet{
+		ObjectMeta: metav1.ObjectMeta{UID: "ds", Generation: 2, Labels: map[string]string{
+			"monitoring.netcracker.com/network-latency-owner": "parent",
+		}},
+		Status: appsv1.DaemonSetStatus{ObservedGeneration: 2, DesiredNumberScheduled: 1,
+			CurrentNumberScheduled: 1, UpdatedNumberScheduled: 1, NumberReady: 1, NumberAvailable: 1},
+	}
+	unready := ready.DeepCopy()
+	unready.Status.NumberReady = 0
+	unready.Status.NumberAvailable = 0
+	noTargets := unready.DeepCopy()
+	noTargets.Status = appsv1.DaemonSetStatus{ObservedGeneration: 2}
+	for _, tc := range []struct {
+		name         string
+		old, current *appsv1.DaemonSet
+	}{
+		{"readiness lost", ready, unready},
+		{"readiness restored", unready, ready},
+		{"no targets", unready, noTargets},
+		{"targets returned", noTargets, unready},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old, current := tc.old.DeepCopy(), tc.current.DeepCopy()
+			update := event.UpdateEvent{ObjectOld: old, ObjectNew: current}
+			if !p.Update(update) {
+				t.Fatal("exporter status transition must enqueue")
+			}
+			old.Labels, current.Labels = nil, nil
+			if p.Update(update) {
+				t.Fatal("unmarked DaemonSet status transition must stay filtered")
+			}
+		})
+	}
+}
+
+func TestExporterRelistEvents(t *testing.T) {
+	const marker = "monitoring.netcracker.com/network-latency-owner"
+	p := ownedChildPredicate()
+	for kind, obj := range map[string]client.Object{
+		"DaemonSet": &appsv1.DaemonSet{}, "Service": &corev1.Service{}, "ServiceMonitor": &promv1.ServiceMonitor{},
+	} {
+		t.Run(kind, func(t *testing.T) {
+			obj.SetUID("original")
+			obj.SetGeneration(1)
+			deletion := event.DeleteEvent{Object: obj, DeleteStateUnknown: true}
+			if p.Delete(deletion) {
+				t.Fatal("unmarked tombstone must stay filtered")
+			}
+			obj.SetLabels(map[string]string{marker: "parent"})
+			if !p.Delete(deletion) {
+				t.Fatal("missed exporter deletion must enqueue from the label")
+			}
+			obj.SetLabels(nil)
+			obj.SetAnnotations(map[string]string{marker: "parent"})
+			if !p.Delete(deletion) {
+				t.Fatal("missed exporter deletion must enqueue from the backup annotation")
+			}
+			replacement := obj.DeepCopyObject().(client.Object)
+			replacement.SetUID("replacement")
+			replacement.SetAnnotations(nil)
+			if !p.Update(event.UpdateEvent{ObjectOld: obj, ObjectNew: replacement}) {
+				t.Fatal("unmarked replacement must enqueue when the original has the owner annotation")
+			}
+		})
+	}
+}
+
 func TestOwnedChildPredicateDeploymentDelete(t *testing.T) {
 	p := ownedChildPredicate()
 	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "grafana-operator", Namespace: "monitoring"}}
@@ -437,3 +533,20 @@ func TestOwnIfServedSkipsMissingGVK(t *testing.T) {
 }
 
 var _ client.Object = &monv1.PlatformMonitoring{}
+
+func TestExporterBindingWatchWithoutParent(t *testing.T) {
+	t.Setenv("NETWORK_LATENCY_EXPORTER_BINDING", "monitoring-exporter")
+	binding := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{
+		Name: "monitoring-exporter", Labels: map[string]string{utils.InstallationNamespaceLabelKey: "monitoring"},
+	}, Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Namespace: "monitoring", Name: "exporter"}}}
+	changed := binding.DeepCopy()
+	changed.Subjects = nil
+	if !ownedChildPredicate().Update(event.UpdateEvent{ObjectOld: binding, ObjectNew: changed}) {
+		t.Fatal("subject drift was filtered")
+	}
+	r := &PlatformMonitoringReconciler{}
+	requests := r.mapClusterScopedToPlatformMonitoring(t.Context(), changed)
+	if len(requests) != 1 || requests[0].Namespace != "monitoring" || requests[0].Name != "platformmonitoring" {
+		t.Fatalf("unexpected binding routing: %v", requests)
+	}
+}

@@ -11,13 +11,16 @@ import (
 
 	monv1 "github.com/Netcracker/qubership-monitoring-operator/api/v1"
 	"github.com/Netcracker/qubership-monitoring-operator/controllers/grafana"
+	"github.com/Netcracker/qubership-monitoring-operator/controllers/networklatencyexporter"
 	vmetricsv1b1 "github.com/VictoriaMetrics/operator/api/operator/v1beta1"
 	"github.com/go-logr/logr"
 	grafv1 "github.com/grafana/grafana-operator/v5/api/v1beta1"
 	promv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	v1beta1ext "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1beta1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -25,15 +28,18 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/apimachinery/pkg/version"
 	"k8s.io/client-go/discovery/fake"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
+	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	clientfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
@@ -612,6 +618,14 @@ func newStatusTestReconciler(
 	require.NoError(t, v1beta1ext.AddToScheme(scheme))
 	baseClient := clientfake.NewClientBuilder().
 		WithScheme(scheme).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if obj.GetUID() == "" {
+					obj.SetUID(uuid.NewUUID())
+				}
+				return c.Create(ctx, obj, opts...)
+			},
+		}).
 		WithStatusSubresource(&monv1.PlatformMonitoring{}).
 		WithObjects(objects...).
 		Build()
@@ -627,4 +641,141 @@ func newStatusTestReconciler(
 			FakedServerVersion: &version.Info{Major: "1", Minor: "30"},
 		},
 	}, countingClient
+}
+
+func TestReconcileNetworkLatencyExporterLifecycle(t *testing.T) {
+	ctx := t.Context()
+	t.Setenv("NETWORK_LATENCY_EXPORTER_PRIVILEGED_SHA256", "")
+	t.Setenv("RECONCILIATION_INTERVAL", "3600")
+	pm := &monv1.PlatformMonitoring{
+		ObjectMeta: metav1.ObjectMeta{Name: "platformmonitoring", Namespace: "monitoring", UID: "monitoring-id", Generation: 1},
+		Spec: monv1.PlatformMonitoringSpec{NetworkLatencyExporter: &monv1.NetworkLatencyExporter{
+			Install: true, Name: "latency", Image: "example/latency:1",
+			ServiceMonitor: &monv1.NetworkLatencyServiceMonitor{Enabled: true},
+		}},
+	}
+	r, c := newStatusTestReconciler(t, pm)
+	r.APIReader = c
+	r.DiscoveryClient.(*fake.FakeDiscovery).Resources = []*metav1.APIResourceList{{
+		GroupVersion: promv1.SchemeGroupVersion.String(),
+		APIResources: []metav1.APIResource{{Kind: "ServiceMonitor", Name: "servicemonitors"}},
+	}}
+	key := client.ObjectKeyFromObject(pm)
+	child := client.ObjectKey{Namespace: pm.Namespace, Name: "latency"}
+	reconcile := func(want string) {
+		t.Helper()
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+		require.NoError(t, err)
+		pm = &monv1.PlatformMonitoring{}
+		require.NoError(t, c.Get(ctx, key, pm))
+		_, condition := r.getCondition(pm, networklatencyexporter.Reason)
+		if want == "" {
+			require.Nil(t, condition)
+			return
+		}
+		require.NotNil(t, condition)
+		require.Equal(t, want, condition.Type, condition.Message)
+	}
+	reconcile("NoTargets")
+	ds := &appsv1.DaemonSet{}
+	require.NoError(t, c.Get(ctx, child, ds))
+	require.True(t, metav1.IsControlledBy(ds, pm))
+	ds.Status = appsv1.DaemonSetStatus{ObservedGeneration: ds.Generation, DesiredNumberScheduled: 1}
+	require.NoError(t, c.Status().Update(ctx, ds))
+	reconcile("Progressing")
+	require.NoError(t, c.Get(ctx, child, ds))
+	ds.Status.UpdatedNumberScheduled, ds.Status.NumberReady, ds.Status.NumberAvailable = 1, 1, 1
+	require.NoError(t, c.Status().Update(ctx, ds))
+	reconcile("Ready")
+	pm.Spec.NetworkLatencyExporter.Paused = true
+	require.NoError(t, c.Update(ctx, pm))
+	reconcile("Paused")
+	require.NoError(t, c.Get(ctx, child, ds))
+	pm.Spec.NetworkLatencyExporter = nil
+	require.NoError(t, c.Update(ctx, pm))
+	reconcile("")
+	for _, obj := range []client.Object{&appsv1.DaemonSet{}, &corev1.Service{}, &corev1.ServiceAccount{}, &promv1.ServiceMonitor{}} {
+		require.True(t, apierrors.IsNotFound(c.Get(ctx, child, obj)), "expected removal of %T", obj)
+	}
+}
+
+func TestReconcileWatchNamespace(t *testing.T) {
+	ctx := t.Context()
+	r, c := newStatusTestReconciler(t)
+	// An SCC outside the cache can still enqueue its annotated owner.
+	scc := &unstructured.Unstructured{}
+	scc.SetAnnotations(map[string]string{
+		nodeExporterSCCOwnerNameAnnotation:      "platformmonitoring",
+		nodeExporterSCCOwnerNamespaceAnnotation: "installation-b",
+	})
+	requests := r.mapSecurityContextConstraintsToPlatformMonitorings(ctx, scc)
+	require.Len(t, requests, 1)
+	req := requests[0]
+	require.Equal(t, "installation-b", req.Namespace)
+
+	read := fmt.Errorf("direct parent read")
+	var reads int
+	r.APIReader = interceptor.NewClient(c.Client.(client.WithWatch), interceptor.Funcs{
+		Get: func(_ context.Context, _ client.WithWatch, key client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+			reads++
+			require.Equal(t, req.NamespacedName, key)
+			return read
+		},
+	})
+	t.Setenv("WATCH_NAMESPACE", "installation-a")
+	result, err := r.Reconcile(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, ctrl.Result{}, result)
+	require.Zero(t, reads)
+
+	for _, ns := range []string{"installation-b", ""} {
+		t.Setenv("WATCH_NAMESPACE", ns)
+		_, err = r.Reconcile(ctx, req)
+		require.ErrorIs(t, err, read, "WATCH_NAMESPACE=%q", ns)
+	}
+}
+
+func TestDeletedExporterParentRetriesRevocation(t *testing.T) {
+	ctx := t.Context()
+	name := "monitoring-latency"
+	t.Setenv("NETWORK_LATENCY_EXPORTER_BINDING", name)
+	binding := &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Annotations: map[string]string{
+			"monitoring.netcracker.com/network-latency-account":    "monitoring/platformmonitoring/latency",
+			"monitoring.netcracker.com/network-latency-parent-uid": "old-uid",
+		}},
+		RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: name},
+		Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Namespace: "monitoring", Name: "latency"}},
+	}
+	r, c := newStatusTestReconciler(t, binding)
+	r.APIReader = c
+	r.Client = interceptor.NewClient(c.Client.(client.WithWatch), interceptor.Funcs{
+		Update: func(context.Context, client.WithWatch, client.Object, ...client.UpdateOption) error {
+			return fmt.Errorf("temporary binding error")
+		},
+	})
+	t.Setenv("WATCH_BASED_RECONCILE", "false")
+	t.Setenv("WATCH_NAMESPACE", "monitoring")
+	queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[ctrl.Request]())
+	defer queue.ShutDown()
+	require.NoError(t, enqueueExporterParent(ctx, queue))
+	require.Equal(t, 1, queue.Len())
+	req, shutdown := queue.Get()
+	require.False(t, shutdown)
+	defer queue.Done(req)
+	_, err := r.Reconcile(ctx, req)
+	require.ErrorContains(t, err, "temporary binding error")
+	r.Client = c
+	_, err = r.Reconcile(ctx, req)
+	require.NoError(t, err)
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(binding), binding))
+	require.Empty(t, binding.Subjects)
+	binding.Annotations = nil
+	binding.Subjects = []rbacv1.Subject{{Kind: "ServiceAccount", Namespace: "monitoring", Name: "external"}}
+	require.NoError(t, c.Update(ctx, binding))
+	_, err = r.Reconcile(ctx, req)
+	require.NoError(t, err)
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(binding), binding))
+	require.Len(t, binding.Subjects, 1)
+	require.Equal(t, "external", binding.Subjects[0].Name)
 }

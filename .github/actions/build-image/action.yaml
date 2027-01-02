@@ -1,0 +1,39 @@
+name: Build a multi-platform image
+description: Build the selected Dockerfile and optionally publish the image after registry login.
+inputs:
+  context:
+    description: Docker build context
+    required: true
+  file:
+    description: Dockerfile path
+    required: true
+  platforms:
+    description: Target platforms
+    required: true
+  push:
+    description: Publish to the authenticated registry
+    default: 'false'
+  tags:
+    description: Image tags for publication
+    default: ''
+  labels:
+    description: Image labels for publication
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Set up QEMU
+      uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+    - name: Build image
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+      with:
+        no-cache: true
+        context: ${{ inputs.context }}
+        file: ${{ inputs.file }}
+        platforms: ${{ inputs.platforms }}
+        push: ${{ inputs.push == 'true' }}
+        provenance: false
+        tags: ${{ inputs.tags }}
+        labels: ${{ inputs.labels }}

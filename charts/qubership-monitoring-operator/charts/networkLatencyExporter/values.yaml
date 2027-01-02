@@ -9,6 +9,9 @@
 #
 install: false
 
+# Suspend reconciliation without deleting the workload.
+paused: false
+
 # Provide a name in place of network-latency-exporter for labels.
 # Type: string
 # Mandatory: no
@@ -17,6 +20,8 @@ install: false
 name: "network-latency-exporter"
 
 rbac:
+  # Permit mtr raw sockets for the configured image.
+  allowNetRaw: false
   # Allow creating ClusterRole. If set to `false`, ClusterRole must be created manually.
   # Type: boolean
   # Mandatory: no

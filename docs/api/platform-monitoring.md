@@ -205,6 +205,49 @@ Monitor handles parameters to set up Service or Pod Monitor.
 
 
 
+## NetworkLatencyExporter
+
+Configure the node latency collector under `spec.networkLatencyExporter`. See [installation and access requirements](../installation/components/exporters/network-latency-exporter.md).
+
+| Field | Description | Scheme | Required |
+| --- | --- | --- | --- |
+| install | Set to `true` to deploy the exporter. Setting it to `false` removes managed resources when reconciliation resumes. | bool | false |
+| paused | Pause workload reconciliation. The operator still verifies managed node access. | bool | false |
+| name | Name of the DaemonSet, Service and optional ServiceMonitor. Defaults to `network-latency-exporter`. Choose a name distinct from other stack resources. | string | false |
+| image | Exporter container image. For an external account, use the image approved by the operator administrator. | string | false |
+| createServiceAccount | Create a dedicated account by default. Set to `false` to use an existing account approved by the administrator. | *bool | false |
+| serviceAccountName | Account used by exporter pods. An empty name selects the exporter name for managed accounts or `default` for external accounts. | string | false |
+| discoverEnable | Enable Kubernetes node discovery. Defaults to `true`. | *bool | false |
+| requestTimeout | Seconds to wait for each packet response. Defaults to `3`. | int32 | false |
+| timeout | Metrics collection timeout. Defaults to `100s`. | string | false |
+| packetsNum | Packets sent per probe. Defaults to `10`. | int32 | false |
+| packetSize | Packet size in bytes. Defaults to `64`. | int32 | false |
+| checkTarget | Comma-separated probe protocols and ports. Defaults to `UDP:80,TCP:80,ICMP`. | string | false |
+| latencyTypes | Collectors to enable. Defaults to `node_collector`. | string | false |
+| extraArgs | Arguments passed to the exporter container. | []string | false |
+| priorityClassName | Priority class for exporter pods. | string | false |
+| nodeSelector | Node labels required for scheduling exporter pods. | map[string]string | false |
+| affinity | Scheduling affinity and anti-affinity rules for exporter pods. | *v1.Affinity | false |
+| tolerations | Node taints that exporter pods tolerate. | []v1.Toleration | false |
+| resources | CPU and memory requests and limits for the exporter container. | v1.ResourceRequirements | false |
+| securityContext | Pod-level security settings for the exporter. | *v1.PodSecurityContext | false |
+| labels | Labels applied to the DaemonSet and its pod template. | map[string]string | false |
+| additionalLabels | Additional DaemonSet labels. The `labels` field takes precedence. | map[string]string | false |
+| annotations | Annotations applied to the DaemonSet and its pod template. | map[string]string | false |
+| serviceMonitor | Optional Prometheus ServiceMonitor settings. | *[NetworkLatencyServiceMonitor](#networklatencyservicemonitor) | false |
+
+
+## NetworkLatencyServiceMonitor
+
+Configure scraping under `spec.networkLatencyExporter.serviceMonitor`.
+
+| Field | Description | Scheme | Required |
+| --- | --- | --- | --- |
+| enabled | Create a ServiceMonitor for the exporter. Requires the ServiceMonitor CRD. | bool | false |
+| interval | Time between scrapes. Defaults to `30s`. | string | false |
+| scrapeTimeout | Timeout for each scrape. Defaults to `20s`. | string | false |
+
+
 ## NodeExporter
 
 NodeExporter defines the desired state for some part of the node-exporter deployment.
@@ -293,6 +336,7 @@ PlatformMonitoringSpec defines the desired state of PlatformMonitoring.
 | alertManager | | *[AlertManager](#alertmanager) | false |
 | kubeStateMetrics | | *[KubeStateMetrics](#kubestatemetrics) | false |
 | prometheus | | *[Prometheus](#prometheus) | false |
+| networkLatencyExporter | Configure the Network Latency Exporter. | *[NetworkLatencyExporter](#networklatencyexporter) | false |
 | nodeExporter | | *[NodeExporter](#nodeexporter) | false |
 | grafana | | *[Grafana](#grafana) | false |
 | integration | | *[Integration](#integration) | false |
@@ -315,6 +359,7 @@ PlatformMonitoringStatus defines the observed state of PlatformMonitoring.
 
 | Field | Description | Scheme | Required |
 | --- | --- | --- | --- |
+| networkLatencyExporterUIDs | Operator-managed map from `Kind/name` to the UID of each exporter resource. A `pending:<attempt-id>` value marks an unconfirmed creation. See [recovery instructions](../installation/components/exporters/network-latency-exporter.md#recover-an-unconfirmed-creation). | map[string]string | false |
 | conditions | | \[\][PlatformMonitoringCondition](#platformmonitoringcondition) | true |
 | observedGeneration | ObservedGeneration is the latest PlatformMonitoring generation that reached a terminal reconciliation result. | int64 | false |
 

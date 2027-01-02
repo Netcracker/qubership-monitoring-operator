@@ -18,6 +18,7 @@ package controllers
 
 import (
 	"context"
+	"os"
 	"strings"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	grafanaoperator "github.com/Netcracker/qubership-monitoring-operator/controllers/grafana-operator"
 	kubernetesmonitors "github.com/Netcracker/qubership-monitoring-operator/controllers/kubernetes-monitors"
 	"github.com/Netcracker/qubership-monitoring-operator/controllers/kubestatemetrics"
+	"github.com/Netcracker/qubership-monitoring-operator/controllers/networklatencyexporter"
 	"github.com/Netcracker/qubership-monitoring-operator/controllers/nodeexporter"
 	"github.com/Netcracker/qubership-monitoring-operator/controllers/prometheus"
 	prometheusoperator "github.com/Netcracker/qubership-monitoring-operator/controllers/prometheus-operator"
@@ -49,19 +51,22 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 )
 
 // PlatformMonitoringReconciler reconciles a PlatformMonitoring object
 type PlatformMonitoringReconciler struct {
 	Log logr.Logger
 	client.Client
-	Scheme *runtime.Scheme
+	APIReader client.Reader
+	Scheme    *runtime.Scheme
 	// Cluster Config
 	Config *rest.Config
 	// Client to discovery cluster API
@@ -77,8 +82,8 @@ const (
 	prometheusDeprecationReason  = "PrometheusDeprecated"
 	prometheusDeprecationMessage = "Managed Prometheus is deprecated and will be removed in the next release. " +
 		"Migrate to VictoriaMetrics."
-	grafanaPendingRequeueAfter = 10 * time.Second
-	grafanaAdminSecretSuffix   = "-admin-credentials"
+	componentPendingRequeueAfter = 10 * time.Second
+	grafanaAdminSecretSuffix     = "-admin-credentials"
 )
 
 // +kubebuilder:rbac:groups=monitoring.netcracker.com,resources=platformmonitorings,verbs=get;list;watch;create;update;patch;delete
@@ -95,18 +100,31 @@ const (
 // For more details, check Reconcile and its Result here:
 // - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.7.0/pkg/reconcile
 func (r *PlatformMonitoringReconciler) Reconcile(context context.Context, request ctrl.Request) (ctrl.Result, error) {
-	// Fetch the PlatformMonitoring instance
+	// Cluster-scoped events can reference another installation. The direct API
+	// reader bypasses the manager cache's namespace filter, including for cleanup.
+	if ns := os.Getenv("WATCH_NAMESPACE"); ns != "" && request.Namespace != ns {
+		return ctrl.Result{}, nil
+	}
+
 	customResourceInstance := &qubershiporgv1.PlatformMonitoring{}
-	err := r.Client.Get(context, request.NamespacedName, customResourceInstance)
+	// Read the current status before comparing it with child readiness. A second
+	// watch event may arrive before the cache observes our preceding status write.
+	var reader client.Reader = r.Client
+	if r.APIReader != nil {
+		reader = r.APIReader
+	}
+	exporter := networklatencyexporter.Reconciler{APIReader: reader, ComponentReconciler: &utils.ComponentReconciler{Client: r.Client, Scheme: r.Scheme, Dc: r.DiscoveryClient, Log: r.Log}}
+	err := reader.Get(context, request.NamespacedName, customResourceInstance)
+	if errors.IsNotFound(err) {
+		return ctrl.Result{}, exporter.RevokeStaleGrant(context, request.NamespacedName, nil)
+	}
 	if err != nil {
-		if errors.IsNotFound(err) {
-			// Request object not found, could have been deleted after reconcile request.
-			// Owned objects are automatically garbage collected. For additional cleanup logic use finalizers.
-			// Return and don't requeue
-			return reconcile.Result{Requeue: false}, nil
-		}
-		// Error reading the object - requeue the request.
-		return reconcile.Result{}, err
+		return ctrl.Result{}, err
+	}
+	// Check the previous grant before any paused or failed component can short-circuit cleanup.
+	grantErr := exporter.RevokeStaleGrant(context, request.NamespacedName, customResourceInstance)
+	if !customResourceInstance.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, grantErr
 	}
 	managedPrometheusEnabled := managedPrometheusExplicitlyEnabled(customResourceInstance)
 	customResourceInstance.FillEmptyWithDefaults()
@@ -267,6 +285,41 @@ func (r *PlatformMonitoringReconciler) Reconcile(context context.Context, reques
 		r.removeStatus(customResourceInstance, "ReconcileNodeExporterStatus")
 	}
 
+	// Only revisit an absent spec to clean up a previously managed exporter.
+	exporterPending := false
+	_, previousExporter := r.getCondition(customResourceInstance, networklatencyexporter.Reason)
+	if customResourceInstance.Spec.NetworkLatencyExporter != nil || previousExporter != nil || len(customResourceInstance.Status.NetworkLatencyExporterUIDs) > 0 || grantErr != nil {
+		reconcileErr := grantErr
+		var state string
+		// Persist the cleanup marker before creating children. Status.Update replaces
+		// the object with the API response, so keep the effective defaults on our copy.
+		if cfg := customResourceInstance.Spec.NetworkLatencyExporter; reconcileErr == nil && cfg != nil && cfg.Install && !cfg.Paused && previousExporter == nil {
+			progress := customResourceInstance.DeepCopy()
+			reconcileErr = r.updateStatus(progress, "Progressing", "False", networklatencyexporter.Reason, "Network Latency Exporter: Progressing")
+			if reconcileErr == nil {
+				customResourceInstance.ResourceVersion = progress.ResourceVersion
+				customResourceInstance.Status = progress.Status
+			}
+		}
+		if reconcileErr == nil {
+			state, reconcileErr = exporter.Run(context, customResourceInstance)
+		}
+		switch {
+		case reconcileErr != nil:
+			r.Log.Error(reconcileErr, "Reconciliation of network-latency-exporter failed")
+			r.prepareStatusForUpdate(customResourceInstance, "Failed", "False", networklatencyexporter.Reason, reconcileErr.Error())
+		case customResourceInstance.Spec.NetworkLatencyExporter == nil:
+			r.removeStatus(customResourceInstance, networklatencyexporter.Reason)
+		default:
+			exporterPending = state == "Progressing"
+			status := "False"
+			if state == "Ready" {
+				status = "True"
+			}
+			r.prepareStatusForUpdate(customResourceInstance, state, status, networklatencyexporter.Reason, "Network Latency Exporter: "+state)
+		}
+	}
+
 	//// Grafana Operator should create first because it should create CRDs:
 	//// * Grafana
 	//// * GrafanaDatasource
@@ -331,17 +384,19 @@ func (r *PlatformMonitoringReconciler) Reconcile(context context.Context, reques
 		return reconcile.Result{Requeue: true}, nil
 	}
 
-	if grafanaPending {
+	if grafanaPending || exporterPending {
 		r.prepareStatusForUpdate(customResourceInstance, "In progress", "False",
 			"ReconcileCycleStatus", "Monitoring service reconcile cycle in progress")
 		customResourceInstance.Status.ObservedGeneration = customResourceInstance.Generation
-		r.Log.Info("Grafana reconciliation is pending; requeue", "error", grafanaPendingErr)
+		if grafanaPending {
+			r.Log.Info("Grafana reconciliation is pending; requeue", "error", grafanaPendingErr)
+		}
 		if !apiequality.Semantic.DeepEqual(statusBeforeReconcile, &customResourceInstance.Status) {
 			if err = r.Client.Status().Update(context, customResourceInstance); err != nil {
 				r.Log.Error(err, "Update status failed")
 			}
 		}
-		return reconcile.Result{RequeueAfter: grafanaPendingRequeueAfter}, nil
+		return reconcile.Result{RequeueAfter: componentPendingRequeueAfter}, nil
 	}
 
 	r.prepareStatusForUpdate(customResourceInstance, "Successful", "True", "ReconcileCycleStatus", "Monitoring service reconcile cycle succeeded")
@@ -355,6 +410,7 @@ func (r *PlatformMonitoringReconciler) Reconcile(context context.Context, reques
 	if !apiequality.Semantic.DeepEqual(statusBeforeReconcile, &customResourceInstance.Status) {
 		if err = r.Client.Status().Update(context, customResourceInstance); err != nil {
 			r.Log.Error(err, "Update status failed")
+			return reconcile.Result{}, err
 		}
 	}
 
@@ -363,6 +419,7 @@ func (r *PlatformMonitoringReconciler) Reconcile(context context.Context, reques
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *PlatformMonitoringReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.APIReader = mgr.GetAPIReader()
 	b := ctrl.NewControllerManagedBy(mgr).
 		For(&qubershiporgv1.PlatformMonitoring{}, builder.WithPredicates(platformMonitoringPredicate())).
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.requestsForPlatformMonitorings),
@@ -372,6 +429,16 @@ func (r *PlatformMonitoringReconciler) SetupWithManager(mgr ctrl.Manager) error 
 		// waiting for the periodic repair, which can be disabled.
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.requestsForGrafanaSecret),
 			builder.WithPredicates(predicate.NewPredicateFuncs(isGrafanaSecretCandidate)))
+	// A parent deleted while the manager was offline produces no initial CR event.
+	// Use the normal queue so failed revocations retry even with child watches off.
+	if os.Getenv("NETWORK_LATENCY_EXPORTER_BINDING") != "" {
+		b = b.WatchesRawSource(source.Func(enqueueExporterParent))
+		// Revocation must also run when an owned account disappears after startup.
+		// The general watch set already covers accounts when enabled.
+		if !watchBasedReconcileEnabled() {
+			b = b.Owns(&corev1.ServiceAccount{})
+		}
+	}
 	if watchBasedReconcileEnabled() {
 		var err error
 		if b, err = r.addWatchBasedSources(b); err != nil {
@@ -379,6 +446,13 @@ func (r *PlatformMonitoringReconciler) SetupWithManager(mgr ctrl.Manager) error 
 		}
 	}
 	return b.Complete(r)
+}
+
+func enqueueExporterParent(_ context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
+	if ns := os.Getenv("WATCH_NAMESPACE"); ns != "" {
+		queue.Add(reconcile.Request{NamespacedName: client.ObjectKey{Namespace: ns, Name: "platformmonitoring"}})
+	}
+	return nil
 }
 
 func isGrafanaExtraVarsConfigMap(object client.Object) bool {

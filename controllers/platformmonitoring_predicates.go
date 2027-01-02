@@ -4,6 +4,7 @@ import (
 	"reflect"
 
 	monv1 "github.com/Netcracker/qubership-monitoring-operator/api/v1"
+	"github.com/Netcracker/qubership-monitoring-operator/controllers/networklatencyexporter"
 	"github.com/Netcracker/qubership-monitoring-operator/controllers/utils"
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -20,13 +21,16 @@ import (
 // and other metadata-only churn is ignored.
 func platformMonitoringPredicate() predicate.Predicate {
 	return predicate.Funcs{
-		CreateFunc: func(e event.CreateEvent) bool { return true },
-		DeleteFunc: func(e event.DeleteEvent) bool { return !e.DeleteStateUnknown },
+		// Accept all creates and deletes, including relist tombstones. Reconcile
+		// checks the live parent before revoking a managed exporter grant.
 		UpdateFunc: func(e event.UpdateEvent) bool {
 			if e.ObjectOld == nil || e.ObjectNew == nil {
 				return false
 			}
-			if e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration() {
+			if e.ObjectOld.GetDeletionTimestamp().IsZero() && !e.ObjectNew.GetDeletionTimestamp().IsZero() {
+				return true
+			}
+			if e.ObjectOld.GetUID() != e.ObjectNew.GetUID() || e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration() {
 				return true
 			}
 			if !labels.Equals(e.ObjectOld.GetLabels(), e.ObjectNew.GetLabels()) {
@@ -37,21 +41,36 @@ func platformMonitoringPredicate() predicate.Predicate {
 	}
 }
 
+// A relist can reveal a deletion or a replacement under the same name.
+// Verify account grants and exporter availability even without periodic repair.
+func recheckOnRelist(obj client.Object) bool {
+	_, account := obj.(*corev1.ServiceAccount)
+	return account || networklatencyexporter.HasWorkloadMarker(obj)
+}
+
 // ownedChildPredicate enqueues an owned child on create, confirmed delete, a
 // generation or label change, or a body change while generation stays 0.
-// Status, resourceVersion, and managedFields do not enqueue.
+// Only readiness transitions of managed latency DaemonSets enqueue on status changes.
 func ownedChildPredicate() predicate.Predicate {
 	return predicate.Funcs{
 		CreateFunc: func(e event.CreateEvent) bool { return true },
-		DeleteFunc: func(e event.DeleteEvent) bool { return !e.DeleteStateUnknown },
+		DeleteFunc: func(e event.DeleteEvent) bool {
+			return !e.DeleteStateUnknown || recheckOnRelist(e.Object)
+		},
 		UpdateFunc: func(e event.UpdateEvent) bool {
 			if e.ObjectOld == nil || e.ObjectNew == nil {
 				return false
+			}
+			if e.ObjectOld.GetUID() != e.ObjectNew.GetUID() && recheckOnRelist(e.ObjectOld) {
+				return true
 			}
 			if e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration() {
 				return true
 			}
 			if !labels.Equals(e.ObjectOld.GetLabels(), e.ObjectNew.GetLabels()) {
+				return true
+			}
+			if networklatencyexporter.ReadinessChanged(e.ObjectOld, e.ObjectNew) {
 				return true
 			}
 			if e.ObjectOld.GetGeneration() != 0 {

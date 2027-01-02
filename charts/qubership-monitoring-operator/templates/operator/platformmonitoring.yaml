@@ -6,6 +6,26 @@ metadata:
     {{- include "monitoring.labels" (dict "ctx" . "name" "platformmonitoring") | nindent 4 }}
     app.kubernetes.io/processed-by-operator: monitoring-operator
 spec:
+  {{- $latency := .Values.networkLatencyExporter }}
+  {{- if $latency.install }}
+  {{- include "monitoring.validateLatencyAccount" . }}
+  {{- if .Release.IsUpgrade }}
+  {{- $old := lookup "apps/v1" "DaemonSet" .Release.Namespace $latency.name }}
+  {{- if and $old (eq (index (($old.metadata | default dict).annotations | default dict) "meta.helm.sh/release-name") .Release.Name) (not ($old.metadata | default dict).ownerReferences) }}
+  {{- fail "Disable the legacy Helm networkLatencyExporter first, upgrade the operator image and CRD, then re-enable the exporter" }}
+  {{- end }}
+  {{- end }}
+  networkLatencyExporter:
+    {{- include "networkLatencyExporter.spec" (dict "Values" $latency "Capabilities" .Capabilities "Release" .Release) | nindent 4 }}
+  {{- else if .Release.IsUpgrade }}
+  {{- $live := lookup "monitoring.netcracker.com/v1" "PlatformMonitoring" .Release.Namespace "platformmonitoring" }}
+  {{- if and $live ($live.spec | default dict).networkLatencyExporter }}
+  {{/* Explicit intent prevents a manual field owner from retaining install=true after an SSA upgrade. */}}
+  networkLatencyExporter:
+    install: false
+    paused: false
+  {{- end }}
+  {{- end }}
   {{- $pvcAnnotations := ((.Values.pvc).metadata).annotations }}
   {{- if .Values.publicCloudName }}
   publicCloudName: {{ .Values.publicCloudName }}

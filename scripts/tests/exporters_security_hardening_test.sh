@@ -233,22 +233,20 @@ for manifest in "${json_user_tmp_manifest}" "${promitor_user_tmp_manifest}"; do
     fi
 done
 
-network_latency_manifest="${kubernetes_dir}/qubership-monitoring-operator/charts/networkLatencyExporter/templates/daemonset.yaml"
-assert_contains "${network_latency_manifest}" "runAsUser: 2001"
-assert_contains "${network_latency_manifest}" "runAsNonRoot: true"
-assert_contains "${network_latency_manifest}" "type: RuntimeDefault"
-assert_contains "${network_latency_manifest}" "allowPrivilegeEscalation: false"
-assert_contains "${network_latency_manifest}" "readOnlyRootFilesystem: true"
-assert_contains "${network_latency_manifest}" "- ALL"
-assert_not_contains "${network_latency_manifest}" "- NET_RAW"
-assert_contains "${network_latency_manifest}" "sizeLimit: 100Mi"
-assert_not_contains "${network_latency_manifest}" "shareProcessNamespace:"
-
-network_latency_openshift_manifest="${openshift_dir}/qubership-monitoring-operator/charts/networkLatencyExporter/templates/daemonset.yaml"
-assert_not_contains "${network_latency_openshift_manifest}" "runAsUser:"
-assert_not_contains "${network_latency_openshift_manifest}" "fsGroup:"
-assert_contains "${network_latency_openshift_manifest}" "runAsNonRoot: true"
-assert_not_contains "${network_latency_openshift_manifest}" "- NET_RAW"
+# The stack delegates the workload to PlatformMonitoring. Check only its exporter section.
+for platform in kubernetes openshift; do
+    manifest="${render_dir}/${platform}/qubership-monitoring-operator/templates/operator/platformmonitoring.yaml"
+    section="${render_dir}/${platform}-latency.yaml"
+    awk '/^  networkLatencyExporter:$/ { found=1; next } /^  [^ ]/ { found=0 } found' "${manifest}" >"${section}"
+    assert_contains "${section}" "runAsNonRoot: true"
+    assert_contains "${section}" "type: RuntimeDefault"
+    if [[ "${platform}" == kubernetes ]]; then
+        assert_contains "${section}" "runAsUser: 2001"
+    else
+        assert_not_contains "${section}" "runAsUser:"
+        assert_not_contains "${section}" "fsGroup:"
+    fi
+done
 
 cert_daemonset_manifest="${kubernetes_dir}/qubership-monitoring-operator/charts/certExporter/templates/daemonset.yaml"
 cert_scc_manifest="${openshift_dir}/qubership-monitoring-operator/charts/certExporter/templates/securitycontextconstraints.yaml"

@@ -9,6 +9,17 @@ metadata:
 rules:
   ############################################### Kubernetes API Groups ################################################
 
+  {{- $latency := .Values.networkLatencyExporter }}
+  {{- if and $latency.install $latency.serviceAccount.create $latency.rbac.createClusterRoleBinding $latency.rbac.createClusterRole }}
+  {{- /* The operator updates subjects but must not inherit the exporter's SCC or PSP permissions. */}}
+  {{- if or (.Capabilities.APIVersions.Has "security.openshift.io/v1/SecurityContextConstraints") (.Capabilities.APIVersions.Has "policy/v1beta1/PodSecurityPolicy") }}
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles"]
+    resourceNames: [{{ include "networkLatencyExporter.rbac.fullname" (dict "Release" .Release "Values" $latency) | quote }}]
+    verbs: ["bind"]
+  {{- end }}
+  {{- end }}
+
   # nonResourceURLs
   # This is needed for metrics endpoint access
   - nonResourceURLs:

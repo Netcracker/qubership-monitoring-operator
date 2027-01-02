@@ -223,6 +223,11 @@ var (
 	EtcdCertificatesSourceConfigmapOpenshiftV4 = "etcd-metric-serving-ca"
 	EtcdCertificatesSourceSecretOpenshiftV4    = "etcd-metric-client"
 
+	// Namespace-prefixed ServiceMonitor resource names used for creation and cleanup.
+	ApiserverMonitorSuffix = "kube-apiserver-service-monitor"
+	KubeletMonitorSuffix   = "kubelet-service-monitor"
+	CoreDNSMonitorSuffix   = "core-dns-service-monitor"
+
 	// EtcdServiceMonitorName contains the name of etcd service monitor
 	EtcdServiceMonitorName = "etcdServiceMonitor"
 	// ApiserverServiceMonitorName contains the name of k8s apiserver service monitor

@@ -55,7 +55,6 @@ ${prometheus-adapter}           prometheus-adapter
 ${prometheus-adapter-operator}  prometheus-adapter-operator
 ${promxy}                       promxy
 ${promitor-agent-scraper}       promitor-agent-scraper
-${network-latency-exporter}     network-latency-exporter
 ${json-exporter}                json-exporter
 
 ${FILES_PATH}                   integration-tests/source_files

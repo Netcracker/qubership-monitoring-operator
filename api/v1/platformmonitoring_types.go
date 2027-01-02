@@ -45,20 +45,21 @@ type PlatformMonitoringSpec struct {
 	// Important: Run "make generate" to regenerate code after modifying this file
 	// Add custom validation using kubebuilder tags: https://book-v1.book.kubebuilder.io/beyond_basics/generating_crd.html
 
-	AlertManager       *AlertManager      `json:"alertManager,omitempty"`
-	KubeStateMetrics   *KubeStateMetrics  `json:"kubeStateMetrics,omitempty"`
-	Prometheus         *Prometheus        `json:"prometheus,omitempty"`
-	NodeExporter       *NodeExporter      `json:"nodeExporter,omitempty"`
-	Grafana            *Grafana           `json:"grafana,omitempty"`
-	Integration        *Integration       `json:"integration,omitempty"`
-	Auth               *Auth              `json:"auth,omitempty"`
-	OAuthProxy         *OAuthProxy        `json:"oAuthProxy,omitempty"`
-	KubernetesMonitors map[string]Monitor `json:"kubernetesMonitors,omitempty"`
-	GrafanaDashboards  *GrafanaDashboards `json:"grafanaDashboards,omitempty"`
-	PrometheusRules    *PrometheusRules   `json:"prometheusRules,omitempty"`
-	Promxy             *Promxy            `json:"promxy,omitempty"`
-	Pushgateway        *Pushgateway       `json:"pushgateway,omitempty"`
-	PublicCloudName    string             `json:"publicCloudName,omitempty"`
+	AlertManager           *AlertManager           `json:"alertManager,omitempty"`
+	KubeStateMetrics       *KubeStateMetrics       `json:"kubeStateMetrics,omitempty"`
+	Prometheus             *Prometheus             `json:"prometheus,omitempty"`
+	NetworkLatencyExporter *NetworkLatencyExporter `json:"networkLatencyExporter,omitempty"`
+	NodeExporter           *NodeExporter           `json:"nodeExporter,omitempty"`
+	Grafana                *Grafana                `json:"grafana,omitempty"`
+	Integration            *Integration            `json:"integration,omitempty"`
+	Auth                   *Auth                   `json:"auth,omitempty"`
+	OAuthProxy             *OAuthProxy             `json:"oAuthProxy,omitempty"`
+	KubernetesMonitors     map[string]Monitor      `json:"kubernetesMonitors,omitempty"`
+	GrafanaDashboards      *GrafanaDashboards      `json:"grafanaDashboards,omitempty"`
+	PrometheusRules        *PrometheusRules        `json:"prometheusRules,omitempty"`
+	Promxy                 *Promxy                 `json:"promxy,omitempty"`
+	Pushgateway            *Pushgateway            `json:"pushgateway,omitempty"`
+	PublicCloudName        string                  `json:"publicCloudName,omitempty"`
 	// GatewayAPI configures Gateway API defaults and ingress annotations for all components.
 	GatewayAPI      *GatewayAPI      `json:"gatewayApi,omitempty"`
 	Victoriametrics *Victoriametrics `json:"victoriametrics,omitempty"`
@@ -1374,6 +1375,53 @@ type VmCluster struct {
 	UseStrictSecurity *bool `json:"useStrictSecurity,omitempty"`
 }
 
+// NetworkLatencyExporter configures the independently built node latency collector.
+type NetworkLatencyExporter struct {
+	Install bool `json:"install,omitempty"`
+	Paused  bool `json:"paused,omitempty"`
+	// +kubebuilder:default=network-latency-exporter
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern="^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+	Name  string `json:"name,omitempty"`
+	Image string `json:"image,omitempty"`
+	// +kubebuilder:default=true
+	CreateServiceAccount *bool  `json:"createServiceAccount,omitempty"`
+	ServiceAccountName   string `json:"serviceAccountName,omitempty"`
+	// +kubebuilder:default=true
+	DiscoverEnable *bool `json:"discoverEnable,omitempty"`
+	// +kubebuilder:default=3
+	RequestTimeout int32 `json:"requestTimeout,omitempty"`
+	// +kubebuilder:default="100s"
+	Timeout string `json:"timeout,omitempty"`
+	// +kubebuilder:default=10
+	PacketsNum int32 `json:"packetsNum,omitempty"`
+	// +kubebuilder:default=64
+	PacketSize int32 `json:"packetSize,omitempty"`
+	// +kubebuilder:default="UDP:80,TCP:80,ICMP"
+	CheckTarget string `json:"checkTarget,omitempty"`
+	// +kubebuilder:default=node_collector
+	LatencyTypes      string                        `json:"latencyTypes,omitempty"`
+	ExtraArgs         []string                      `json:"extraArgs,omitempty"`
+	PriorityClassName string                        `json:"priorityClassName,omitempty"`
+	NodeSelector      map[string]string             `json:"nodeSelector,omitempty"`
+	Affinity          *v1.Affinity                  `json:"affinity,omitempty"`
+	Tolerations       []v1.Toleration               `json:"tolerations,omitempty"`
+	Resources         v1.ResourceRequirements       `json:"resources,omitempty"`
+	SecurityContext   *v1.PodSecurityContext        `json:"securityContext,omitempty"`
+	Labels            map[string]string             `json:"labels,omitempty"`
+	AdditionalLabels  map[string]string             `json:"additionalLabels,omitempty"`
+	Annotations       map[string]string             `json:"annotations,omitempty"`
+	ServiceMonitor    *NetworkLatencyServiceMonitor `json:"serviceMonitor,omitempty"`
+}
+
+type NetworkLatencyServiceMonitor struct {
+	Enabled bool `json:"enabled,omitempty"`
+	// +kubebuilder:default="30s"
+	Interval string `json:"interval,omitempty"`
+	// +kubebuilder:default="20s"
+	ScrapeTimeout string `json:"scrapeTimeout,omitempty"`
+}
+
 // NodeExporter defines the desired state for some part of node-exporter deployment
 type NodeExporter struct {
 	// Install indicates is node-exporter will be installed.
@@ -1730,7 +1778,10 @@ type PlatformMonitoringCondition struct {
 
 // PlatformMonitoringStatus defines the observed state of PlatformMonitoring
 type PlatformMonitoringStatus struct {
-	Conditions []PlatformMonitoringCondition `json:"conditions"`
+	// NetworkLatencyExporterUIDs records the API-assigned UID of each exporter child by Kind/name.
+	// +optional
+	NetworkLatencyExporterUIDs map[string]string             `json:"networkLatencyExporterUIDs,omitempty"`
+	Conditions                 []PlatformMonitoringCondition `json:"conditions"`
 	// ObservedGeneration is the latest PlatformMonitoring generation that reached a terminal reconciliation result.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`

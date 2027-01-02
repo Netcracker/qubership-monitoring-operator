@@ -2,89 +2,71 @@
 name: "Tests: Go test with Sonar"
 
 on:
-  push:
-    branches:
-      - main
-    tags:
-      - 'v*'
-    paths:
-      - .github/workflows/test-sonar-go-coverage.yaml
-      - api/**
-      - cmd/**
-      - controllers/**
-      - go.*
-      - Makefile
-      - test/envtests/**
-  # CI Gate is a required check, so this workflow must report on every pull
-  # request. The path filter moved into the changes job below, which skips the
-  # tests themselves when no Go sources changed.
-  pull_request:
-    types:
-      - opened
-      - synchronize
-      - reopened
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      go:
+        type: boolean
+        required: true
+      modules:
+        type: string
+        required: true
+    secrets:
+      SONAR_TOKEN:
+        required: false
 
 permissions:
   contents: read
 
 jobs:
-  changes:
-    name: Detect Go changes
+  # generic-go-build prefers the repository Sonar configuration, which excludes components/**.
+  component:
+    needs: prepare
+    if: needs.prepare.outputs.modules != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        module: ${{ fromJSON(needs.prepare.outputs.modules) }}
     runs-on: ubuntu-latest
-    outputs:
-      go: ${{ steps.filter.outputs.go }}
+    timeout-minutes: 20
+    env:
+      GOWORK: 'off'
+      MODULE_DIR: ${{ matrix.module.context }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
-
-      - name: Match changed files against the Go test paths
-        id: filter
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ${{ env.MODULE_DIR }}/go.mod
+          cache-dependency-path: ${{ env.MODULE_DIR }}/go.sum
+      - run: go test ./... -coverpkg=./... -coverprofile=coverage.out
+        working-directory: ${{ env.MODULE_DIR }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.module.scope }}-coverage
+          path: ${{ env.MODULE_DIR }}/coverage.out
+          if-no-files-found: error
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          working-directory: ${{ env.MODULE_DIR }}
+          version: v2.16.0
+          args: --timeout=10m
+      - name: Analyze component coverage
+        if: needs.prepare.outputs.sonar-enabled == 'true' && vars[matrix.module.sonar] != '' && !github.event.pull_request.head.repo.fork
+        uses: SonarSource/sonarqube-scan-action@fd88b7d7ccbaefd23d8f36f73b59db7a3d246602 # v6
+        with:
+          projectBaseDir: ${{ env.MODULE_DIR }}
+          args: >
+            -Dsonar.projectKey=${{ vars[matrix.module.sonar] }}
+            -Dsonar.organization=${{ vars.SONAR_ORGANIZATION }}
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-
-          # Outside a pull request the trigger-level path filter already decided.
-          if [[ "${GITHUB_EVENT_NAME}" != 'pull_request' ]]; then
-            echo 'go=true' >> "${GITHUB_OUTPUT}"
-            exit 0
-          fi
-
-          # Keep in sync with the push trigger paths above.
-          patterns=(
-            '^[.]github/workflows/test-sonar-go-coverage[.]yaml$'
-            '^Makefile$'
-            '^api/'
-            '^cmd/'
-            '^controllers/'
-            '^go[.][^/]+$'
-            '^test/envtests/'
-          )
-          pattern="$(IFS='|'; printf '%s' "${patterns[*]}")"
-
-          # --no-renames lists both endpoints of a move, so a file renamed out of
-          # a watched directory still counts as a change to that directory.
-          changed="$(git diff --no-renames --name-only "${BASE_SHA}...${HEAD_SHA}")"
-          echo "Changed files:"
-          printf '%s\n' "${changed}"
-
-          # A here-string rather than a pipe: grep -q exits on its first match, and
-          # under pipefail a still-writing printf would take SIGPIPE and turn a
-          # match into a false negative once the file list outgrows the pipe buffer.
-          if grep -qE "${pattern}" <<< "${changed}"; then
-            echo 'go=true' >> "${GITHUB_OUTPUT}"
-          else
-            echo 'go=false' >> "${GITHUB_OUTPUT}"
-            echo '::notice::No Go sources changed, skipping tests and coverage'
-          fi
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
 
   envtest-minimum-kubernetes:
     name: Envtest with Kubernetes 1.25
-    needs: [changes]
-    if: needs.changes.outputs.go == 'true'
+    if: github.event_name == 'workflow_dispatch' || inputs.go
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -101,19 +83,38 @@ jobs:
         run: make envtest ENVTEST_K8S_VERSION=1.25.x!
 
   prepare:
-    needs: [changes]
-    if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
     outputs:
       sonar-project-key: ${{ steps.config.outputs.sonar-project-key }}
+      sonar-enabled: ${{ steps.config.outputs.sonar-enabled }}
+      modules: ${{ inputs.modules || steps.all.outputs.modules }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      - name: Measure CI change selection coverage
+        if: github.event_name == 'workflow_dispatch' || inputs.go
+        run: |
+          pipx run --spec coverage==7.10.7 coverage run --include=tools/ci_changes.py,tools/component_release.py \
+            -m unittest tools.test_ci_changes tools.test_component_release
+          pipx run --spec coverage==7.10.7 coverage xml -o "$RUNNER_TEMP/ci-coverage.xml"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'workflow_dispatch' || inputs.go
+        with:
+          name: coverage-ci-python
+          path: ${{ runner.temp }}/ci-coverage.xml
+          if-no-files-found: error
+
+      - name: Select all components on manual runs
+        if: github.event_name == 'workflow_dispatch'
+        id: all
+        run: python3 tools/ci_changes.py --all >> "$GITHUB_OUTPUT"
+
       - name: Resolve sonar project key based on restricted actors
         id: config
         env:
+          ENABLE_SONAR: ${{ secrets.SONAR_TOKEN != '' && !github.event.pull_request.head.repo.fork }}
           ACTOR: ${{ github.actor }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY }}
@@ -126,14 +127,16 @@ jobs:
           current_actors = [os.environ['ACTOR'], os.environ.get('PR_AUTHOR', '')]
           print('true' if any(actor in actors for actor in current_actors) else 'false')
           ")
-          if [ "$restricted" = "true" ]; then
+          if [ "$restricted" = "true" ] || [ "$ENABLE_SONAR" != "true" ]; then
             echo "sonar-project-key=" >> "$GITHUB_OUTPUT"
           else
             echo "sonar-project-key=${SONAR_PROJECT_KEY}" >> "$GITHUB_OUTPUT"
+            echo "sonar-enabled=true" >> "$GITHUB_OUTPUT"
           fi
 
   test:
     needs: prepare
+    if: github.event_name == 'workflow_dispatch' || inputs.go
     name: Build and test with coverage
     uses: Netcracker/qubership-core-infra/.github/workflows/generic-go-build.yaml@157d443de53494087aa5a8a6b4dac6163191c37e # v2.9.0
     with:
@@ -144,24 +147,9 @@ jobs:
       kube-version: '1.30.0'
       envtest-version: 'release-0.19'
       skip-docker: true
-    secrets: inherit # zizmor: ignore[secrets-inherit] generic-go-build requires inherited SONAR_TOKEN.
+    secrets:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN || 'sonar-disabled' }}
     permissions:
       contents: read
       pull-requests: write
       packages: write
-
-  ci-gate:
-    name: CI Gate
-    needs: [changes, envtest-minimum-kubernetes, prepare, test]
-    # Runs even when a dependency does not succeed, so the check resolves instead of being skipped.
-    if: always()
-    runs-on: ubuntu-latest
-    permissions: {}
-    steps:
-      - name: Require the expected Go validation results
-        if: >-
-          needs.changes.result != 'success' ||
-          (needs.changes.outputs.go != 'false' &&
-            (needs.envtest-minimum-kubernetes.result != 'success' ||
-             needs.prepare.result != 'success' || needs.test.result != 'success'))
-        run: exit 1

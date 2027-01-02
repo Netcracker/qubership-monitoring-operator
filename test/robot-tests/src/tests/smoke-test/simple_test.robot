@@ -151,7 +151,11 @@ Check Promitor Agent Scraper Deployment Pods Are Running
 
 Check Network Latency Exporter Pods Are Running
     [Tags]  full  smoke  network-latency-exporter
-    ${network-latency-exporter_flag}=  Check Daemon Set State  ${network-latency-exporter}
+    ${cr}=  Get Custom Resource  monitoring.netcracker.com/v1  PlatformMonitoring  ${namespace}  platformmonitoring
+    ${nle}=  Set Variable  ${cr.get('spec').get('networkLatencyExporter')}
+    Skip If  not $nle or not $nle.get('install', False) or $nle.get('paused', False)  Network Latency Exporter is disabled or paused
+    ${name}=  Evaluate  $nle.get('name') or 'network-latency-exporter'
+    ${network-latency-exporter_flag}=  Check Daemon Set State  ${name}
     Set Suite Variable  ${network-latency-exporter_flag}
 
 Check Prometheus Route/Ingress Status

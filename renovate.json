@@ -124,7 +124,7 @@
         "Netcracker/qubership-grafana-plugins-init",
         "Netcracker/qubership-kube-events-reader",
         "Netcracker/qubership-graphite-remote-adapter",
-        "Netcracker/qubership-network-latency-exporter",
+        "ghcr.io/netcracker/qubership-network-latency-exporter",
         "Netcracker/qubership-prometheus-adapter-operator",
         "Netcracker/qubership-version-exporter",
         "ghcr.io/netcracker/qubership-docker-integration-tests"
