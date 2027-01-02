@@ -778,7 +778,7 @@ mcp:
   image:
     registry: docker.io
     repository: grafana/mcp-grafana
-    tag: 2.6.0@sha256:d7cf542e0c58f4b0a40404c7a122ae396f2ae20849158755bad3e33a7209abea
+    tag: 2.10.0@sha256:9386f8f1779b6bdbe25e50b54754348bbea39f1e37894f4e1601c18e2cef983d
     pullPolicy: IfNotPresent
   # Deprecated. Use image.pullPolicy.
   imagePullPolicy: ""
