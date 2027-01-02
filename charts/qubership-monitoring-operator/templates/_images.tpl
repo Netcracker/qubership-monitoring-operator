@@ -125,7 +125,7 @@ Image can be found from:
     {{- printf "%s" .Values.prometheus.image -}}
   {{- else -}}
     {{- /* # renovate: datasource=docker depName=prom/prometheus */ -}}
-    {{- print "docker.io/prom/prometheus:v3.16.0" -}}
+    {{- print "docker.io/prom/prometheus:v3.17.0" -}}
   {{- end -}}
 {{- end -}}
 
@@ -354,7 +354,7 @@ Image can be found from:
     {{- printf "%s" .Values.kubeStateMetrics.image -}}
   {{- else -}}
     {{- /* # renovate: datasource=github-releases depName=kubernetes/kube-state-metrics */ -}}
-    {{- print "registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.20.0" -}}
+    {{- print "registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.21.0" -}}
   {{- end -}}
 {{- end -}}
 
